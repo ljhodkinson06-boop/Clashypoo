@@ -9,9 +9,10 @@ from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
+from . import knowledge as K
 from . import layout as L
 from . import vision as V
-from .cards import CardLibrary
+from .cards import MATCH_THRESHOLD, CardLibrary
 from .device import CR_PACKAGE, Device
 from .layout import Layout, resolve_target
 
@@ -42,6 +43,12 @@ class GameState:
     selected_slot: int | None = None
     battle_elapsed_s: float | None = None
     crowns: dict | None = None
+    # Troops seen by their health bars, as tile positions: [{"x", "y", "w"}] sorted by y
+    # (closest to your back wall first). Approximate: +-1 tile, overlapping units merge.
+    enemies: list[dict] = field(default_factory=list)
+    allies: list[dict] = field(default_factory=list)
+    # Princess tower health 0..1 (0 = destroyed, None = bar hidden this frame).
+    towers: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -56,6 +63,18 @@ class ClashRoyale:
         self._last_frame: np.ndarray | None = None
         self._last_frame_at = 0.0
         self._lock = threading.RLock()
+        # Per hand slot: the card confirmed there and unconfirmed (greyed) looks seen before
+        # confirmation. A slot's card only changes after it is played (slot goes empty).
+        self._slots: list[dict | None] = [None] * 4
+        self._slots_seen_at = 0.0
+        # Deck cycle: the card that refills a slot is the one played four plays before
+        # (hand 4 + queue 4). Names of cards deployed via play_card, and per slot the
+        # card expected to arrive there next.
+        self._played: list[str | None] = []
+        self._incoming: list[str | None] = [None] * 4
+        self._seen_empty = [False] * 4  # slot observed empty since its last identification
+        self.background = V.Background()  # empty-arena model for unit sizes; reset each battle
+        self._tower_zero_since: dict[str, float] = {}
 
     # --------------------------------------------------------- perception
     def frame(self) -> np.ndarray:
@@ -73,13 +92,24 @@ class ClashRoyale:
         if screen == "battle":
             if self._battle_started_at is None:
                 self._battle_started_at = time.time()
+                self.background.reset()
+                self._tower_zero_since.clear()
+                self._played, self._incoming, self._seen_empty = [], [None] * 4, [False] * 4
             st.battle_elapsed_s = round(time.time() - self._battle_started_at, 1)
             st.elixir = V.read_elixir(img, lay)
+            # Slot memory is only trusted if we looked recently enough not to miss a play.
+            fresh = time.time() - self._slots_seen_at < 0.8
+            self._slots_seen_at = time.time()
             for slot in range(4):
                 empty = V.slot_is_empty(img, lay, slot)
                 name, score, cost = None, 0.0, None
-                if not empty:
-                    name, score = self.library.match(V.card_thumbnail(img, lay, slot))
+                if empty:
+                    self._slots[slot] = None
+                    self._seen_empty[slot] = fresh or self._seen_empty[slot]
+                else:
+                    thumb = V.card_thumbnail(img, lay, slot)
+                    name, score = self.library.match(thumb)
+                    name = self._remember_slot(slot, name, score, thumb, fresh)
                     cost = self.library.cost(name)
                 playable = None if (empty or cost is None) else st.elixir >= cost
                 if empty:
@@ -88,12 +118,61 @@ class ClashRoyale:
                                         round(score, 3)))
             st.next_card, _ = self.library.match(V.card_thumbnail(img, lay, None))
             st.selected_slot = V.selected_slot(img, lay)
+            self.background.update(img)
+            units = V.detect_units(img, lay, self.background)
+            st.enemies, st.allies = units["enemies"], units["allies"]
+            st.towers = self._smooth_towers(V.read_towers(img, lay))
         else:
             if screen == "battle_end":
                 st.crowns = V.read_crowns(img, lay)
             if screen in ("home", "battle_end"):
                 self._battle_started_at = None
         return st
+
+    def _smooth_towers(self, towers: dict) -> dict:
+        """A tower only counts as destroyed after reading 0 for 1.5 s: spell flashes and
+        crown pop-ups can hide a badge for a moment. Until then it's reported as None."""
+        now = time.time()
+        out = {}
+        for name, hp in towers.items():
+            if hp == 0.0:
+                since = self._tower_zero_since.setdefault(name, now)
+                out[name] = 0.0 if now - since >= 1.5 else None
+            else:
+                self._tower_zero_since.pop(name, None)
+                out[name] = hp
+        return out
+
+    def _plausible(self, slot: int, guess: str, thumb: np.ndarray) -> bool:
+        """The deck-cycle guess must be the best match among cards not already in hand."""
+        in_hand = {m["name"] for i, m in enumerate(self._slots) if i != slot and m and m["name"]}
+        if guess in in_hand:
+            return False
+        scores = {k: v for k, v in self.library.scores(thumb).items() if k not in in_hand}
+        return bool(scores) and max(scores, key=scores.get) == guess
+
+    def _remember_slot(self, slot: int, name: str | None, score: float, thumb: np.ndarray, fresh: bool) -> str | None:
+        """Carry a card's identity across greyed-out frames, guess new arrivals from the deck
+        cycle, and learn greyed looks once a card is confirmed."""
+        mem = self._slots[slot] if fresh else None
+        if mem is None:
+            arrived = fresh and self._seen_empty[slot]  # watched this slot refill
+            mem = {"name": None, "pending": [], "guess": self._incoming[slot] if arrived else None}
+            if arrived:
+                self._incoming[slot], self._seen_empty[slot] = None, False
+        if name is not None and score >= MATCH_THRESHOLD:
+            if mem["name"] is None:
+                for t in mem["pending"][-2:]:  # greyed looks of this same card, seen before it lit up
+                    self.library.add_sample(name, t)
+            mem = {"name": name, "pending": [], "guess": None}
+        elif mem["name"] is not None:
+            name = mem["name"]
+        elif name is None and mem["guess"] and self._plausible(slot, mem["guess"], thumb):
+            name = mem["name"] = mem["guess"]
+        elif len(mem["pending"]) < 8:
+            mem["pending"].append(thumb)
+        self._slots[slot] = mem
+        return name
 
     def screenshot_png(self, scale: float = 0.5, grid: bool = False, img: np.ndarray | None = None) -> bytes:
         """PNG of the current (or given) frame, optionally with the tile grid drawn on top."""
@@ -140,6 +219,8 @@ class ClashRoyale:
                 return {"ok": False, "reason": "slot is empty (next card still sliding in)"}
             elixir_before = V.read_elixir(before, lay)
             name, _ = self.library.match(V.card_thumbnail(before, lay, slot))
+            if name is None and self._slots[slot]:
+                name = self._slots[slot]["name"]  # identified earlier, greyed now
             cost = self.library.cost(name)
             if cost is not None and elixir_before < cost:
                 return {"ok": False, "reason": f"not enough elixir ({elixir_before} < {cost})", "card": name}
@@ -164,6 +245,9 @@ class ClashRoyale:
                 elixir_after = V.read_elixir(after, lay)
                 result["elixir_after"] = elixir_after
                 if elixir_before - elixir_after >= 0.4 or V.slot_is_empty(after, lay, slot):
+                    self._played.append(name)
+                    self._incoming[slot] = self._played[-5] if len(self._played) >= 5 else None
+                    self._slots[slot] = None  # a new card is coming: drop the old identity
                     return {"ok": True, "reason": "deployed", **result}
             if not saw_battle:
                 return {"ok": True, "reason": "unverified (battle screen not visible after drop)", **result}
@@ -193,8 +277,13 @@ class ClashRoyale:
             return {"ok": False, "reason": "slot is empty right now"}
         if kind not in (None, "troop", "spell", "building"):
             return {"ok": False, "reason": "kind must be troop, spell or building"}
+        known = K.lookup(name)
+        if known:  # canonical spelling, and cost/kind from the card table unless given
+            name = known.name
+            cost = known.cost if cost is None else cost
+            kind = known.kind if kind is None else kind
         self.library.add(name, cost, V.card_thumbnail(img, self.layout, slot), kind)
-        return {"ok": True, "known_cards": sorted(self.library.cards)}
+        return {"ok": True, "card": name, "cost": cost, "kind": kind, "known_cards": sorted(self.library.cards)}
 
     # -------------------------------------------------------- navigation
     def wait_for(self, screens: str | tuple[str, ...], timeout: float = 30, poll: float = 0.5) -> GameState:

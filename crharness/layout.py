@@ -50,6 +50,27 @@ ELIXIR_MAX = 10
 EMOTE_BUTTON = (85, 1355)
 CARD_PANEL_STRIP = (170, 1300, 890, 1320)  # solid blue strip above cards
 
+# Tower health bars: (bar x0, bar x1, scan y0, scan y1) and the gold level badge left of
+# each bar, which disappears with the tower. Enemy bars are crimson, yours light blue.
+TOWER_BARS = {
+    "enemy_left": ((181, 279, 205, 233), (148, 200, 180, 236)),
+    "enemy_right": ((652, 750, 205, 233), (619, 200, 651, 236)),
+    "own_left": ((181, 279, 982, 1009), (148, 978, 180, 1014)),
+    "own_right": ((652, 750, 982, 1009), (619, 978, 651, 1014)),
+}
+# Regions ignored when looking for unit health bars: tower bars/badges, your king's bar
+# (shown once damaged), the opponent banner and the crown counters on the right edge.
+UNIT_SCAN_Y = (110, 1275)
+UNIT_SCAN_MAX_X = 805
+UNIT_SCAN_EXCLUDE = [
+    (140, 192, 290, 240), (610, 192, 760, 240),
+    (140, 972, 290, 1018), (610, 972, 760, 1018),
+    (350, 1188, 560, 1240),
+]
+# Your towers' blue cannons/flags look like health bars; ignore them for allies only.
+ALLY_SCAN_EXCLUDE = [(145, 895, 290, 965), (615, 895, 760, 965), (320, 1025, 580, 1080)]
+UNIT_FEET_OFFSET = 30  # a unit stands ~30 px below its health bar
+
 # Home screen.
 HOME_BATTLE_BUTTON = (455, 1250)
 HOME_BATTLE_BUTTON_BOX = (330, 1180, 590, 1250)
@@ -61,8 +82,11 @@ DIALOG_NO = (282, 922)
 # End-of-battle screen.
 END_OK_BUTTON = (450, 1450)
 END_OK_BOX = (350, 1420, 550, 1480)
-ENEMY_CROWN_CENTERS = [(240, 300), (450, 285), (655, 300)]
-OWN_CROWN_CENTERS = [(240, 820), (450, 815), (655, 820)]
+# Crown slots on the end screen: x centres and the band of rows a crown can occupy
+# (crowns drop onto their cushions, so allow some vertical slack).
+CROWN_XS = [240, 450, 655]
+ENEMY_CROWN_ROWS = (225, 345)
+OWN_CROWN_ROWS = (705, 835)
 
 
 @dataclass(frozen=True)

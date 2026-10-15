@@ -131,15 +131,181 @@ def card_thumbnail(img: np.ndarray, lay: Layout, slot: int | None) -> np.ndarray
     return small / norm if norm else small
 
 
-def read_crowns(img: np.ndarray, lay: Layout) -> dict[str, int]:
-    """Count gold crowns on the end-of-battle screen."""
+# ---------------------------------------------------------------- units & towers
 
-    def count(centers):
+def _enemy_bar_px(a: np.ndarray) -> np.ndarray:
+    """Crimson of enemy level badges and health bars, (226, 38, 94). Tower roofs are
+    a warmer red with blue == green, so the blue-over-green margin separates them."""
+    r, g, b = a[..., 0], a[..., 1], a[..., 2]
+    return (r > 170) & (g < 60) & (b - g > 30) & (b < 140)
+
+
+def _own_bar_px(a: np.ndarray) -> np.ndarray:
+    """Light blue of your health bars, (112, 208, 248). The river is (0, 168, 212)."""
+    r, g, b = a[..., 0], a[..., 1], a[..., 2]
+    return (r >= 85) & (r <= 150) & (g >= 185) & (g <= 230) & (b >= 225)
+
+
+class Background:
+    """Running model of the empty arena (half resolution), used to size units and to
+    spot flyers by their detached shadows.
+
+    Pixels that match the model are blended in quickly; everything else very slowly, so
+    a unit standing still fades into the background over a few hundred updates and tower
+    rubble is absorbed. Start it on the first frame of a battle, when the arena is still
+    empty. After `update`, `fg` and `shadow` hold that frame's masks (half resolution).
+    """
+
+    FG_THRESHOLD = 45
+
+    def __init__(self):
+        self.bg: np.ndarray | None = None
+        self.fg: np.ndarray | None = None
+        self.shadow: np.ndarray | None = None
+
+    def reset(self) -> None:
+        self.bg = self.fg = self.shadow = None
+
+    def update(self, img: np.ndarray) -> None:
+        small = img[::2, ::2].astype(np.float32)
+        if self.bg is None or self.bg.shape != small.shape:
+            self.bg = small.copy()
+        diff = np.abs(small - self.bg).max(axis=2)
+        # shadows darken the ground evenly in red/green and a little less in blue
+        ratio = (small + 1) / (self.bg + 1)
+        rr, rg, rb = ratio[..., 0], ratio[..., 1], ratio[..., 2]
+        self.shadow = (rr > 0.3) & (rr < 0.8) & (np.abs(rr - rg) < 0.12) & (rb >= rr - 0.05) & (rb < rr + 0.45)
+        self.fg = diff > self.FG_THRESHOLD
+        alpha = np.where(diff < 20, 0.15, 0.01)[..., None].astype(np.float32)
+        self.bg += alpha * (small - self.bg)
+
+
+def _airborne(fg: np.ndarray, shadow: np.ndarray, cx: float, top: float, lay: Layout) -> bool:
+    """Flyers hover: below the sprite comes a strip of plain ground, then their shadow.
+    A ground unit's shadow touches its feet. Coordinates are half resolution."""
+    half = int(14 * lay.sx)
+    x0, x1 = max(0, int(cx) - half), int(cx) + half
+    rows = []
+    for yy in range(int(top) + 2, min(int(top + 95 * lay.sy), fg.shape[0])):
+        sh = shadow[yy, x0:x1].mean()
+        rows.append("S" if sh >= 0.5 else "#" if fg[yy, x0:x1].mean() >= 0.5 else ".")
+    run = "".join(rows)
+    sprite = run.find("#" * 8)
+    if sprite < 0:
+        return False
+    rest = run[sprite:].lstrip("#")
+    gap = len(rest) - len(rest.lstrip("."))
+    return gap >= 5 and rest[gap:gap + 5] == "SSSSS"
+
+
+def detect_units(img: np.ndarray, lay: Layout, bg: Background | None = None) -> dict[str, list[dict]]:
+    """Find troops by their health bars: crimson for the enemy, light blue for yours.
+
+    Returns {"enemies": [...], "allies": [...]}, each unit {"x", "y", "w"} plus, when an
+    updated `Background` is given, "size" and "air":
+      x, y  tile the unit stands on (approximate, +-1 tile)
+      w     bar width in reference pixels (~20 for a bare level badge; longer once the
+            unit is damaged and its health bar shows)
+      size  fraction of a 2x2.5-tile box under the bar that differs from the empty
+            arena (Giant/Balloon/P.E.K.K.A ~0.9+, Knight/Valkyrie ~0.5, Skeletons < 0.2)
+      air   True when a detached shadow shows it flying (False also means "not sure")
+    Buildings placed by players carry bars too and are reported like troops. Tower bars
+    are excluded.
+    """
+    import cv2
+
+    y0, y1 = lay.px(0, L.UNIT_SCAN_Y[0])[1], lay.px(0, L.UNIT_SCAN_Y[1])[1]
+    xmax = lay.px(L.UNIT_SCAN_MAX_X, 0)[0]
+    region = img[y0:y1, :xmax].astype(np.int16)
+    kernel = np.ones((max(1, round(3 * lay.sy)), max(1, round(7 * lay.sx))), np.uint8)
+    min_area = 25 * lay.sx * lay.sy
+    out: dict[str, list[dict]] = {}
+    for key, fn in (("enemies", _enemy_bar_px), ("allies", _own_bar_px)):
+        m = fn(region)
+        for box in L.UNIT_SCAN_EXCLUDE + (L.ALLY_SCAN_EXCLUDE if key == "allies" else []):
+            bx0, by0, bx1, by1 = lay.box(box)
+            m[max(0, by0 - y0):max(0, by1 - y0), bx0:bx1] = False
+        m = cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_CLOSE, kernel)
+        n, _, stats, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
+        units = []
+        for i in range(1, n):
+            x, y, w, h, area = (int(v) for v in stats[i])
+            if area < min_area or w < 10 * lay.sx or h > 30 * lay.sy:
+                continue
+            if key == "allies" and (h > 14 * lay.sy or w < 2 * h):
+                continue  # ally bars are thin strips; spell effects are blobs
+            feet_y = y0 + y + h + L.UNIT_FEET_OFFSET * lay.sy
+            tx, ty = lay.px_to_tile(x + w / 2, feet_y)
+            unit = {"x": round(tx, 1), "y": round(ty, 1), "w": round(w / lay.sx)}
+            if bg is not None and bg.fg is not None:
+                cx, top = (x + w / 2) / 2, (y0 + y + h) / 2  # half-resolution coords
+                hw, hh = 22.5 * lay.sx, 45 * lay.sy
+                box = bg.fg[int(top + 1):int(top + 1 + hh), max(0, int(cx - hw)):int(cx + hw)]
+                unit["size"] = round(float(box.mean()), 2) if box.size else 0.0
+                unit["air"] = _airborne(bg.fg, bg.shadow, cx, top, lay)
+            units.append(unit)
+        out[key] = sorted(_merge_close(units), key=lambda u: u["y"])
+    return out
+
+
+def _merge_close(units: list[dict], dx: float = 1.2, dy: float = 0.8) -> list[dict]:
+    """A badge and its bar can come out as two blobs; fold near-duplicates into one."""
+    merged: list[dict] = []
+    for u in sorted(units, key=lambda u: -u["w"]):
+        m = next((m for m in merged if abs(u["x"] - m["x"]) < dx and abs(u["y"] - m["y"]) < dy), None)
+        if m is None:
+            merged.append(u)
+        elif "size" in u:
+            m["size"] = max(m["size"], u["size"])
+            m["air"] = m["air"] or u["air"]
+    return merged
+
+
+def read_towers(img: np.ndarray, lay: Layout) -> dict[str, float | None]:
+    """Princess tower health as a fraction 0..1 (0 = destroyed).
+
+    None means the tower stands but its bar is hidden (e.g. covered by an effect).
+    The value comes from where the bright part of the bar ends, so expect +-5%.
+    """
+    out: dict[str, float | None] = {}
+    for name, (bar, badge) in L.TOWER_BARS.items():
+        b = _crop(img, lay.box(badge))
+        gold = (b[..., 0] > 190) & (b[..., 1] > 140) & (b[..., 2] < 90)
+        if _frac(gold) < 0.12:
+            out[name] = 0.0
+            continue
+        x0, y0, x1, y1 = lay.box((bar[0], bar[2], bar[1], bar[3]))
+        a = img[y0:y1, x0:x1].astype(np.int16)
+        r, g, bl = a[..., 0], a[..., 1], a[..., 2]
+        if name.startswith("enemy"):
+            bright = _enemy_bar_px(a)
+            dark = (r > 70) & (r < 125) & (g > 30) & (g < 70) & (bl > 55) & (bl < 100)
+        else:
+            bright = _own_bar_px(a)
+            dark = (r > 40) & (r < 95) & (g > 55) & (g < 105) & (bl > 90) & (bl < 140)
+        cols_b = np.nonzero(bright.sum(axis=0) >= 2)[0]
+        cols_d = np.nonzero(dark.sum(axis=0) >= 2)[0]
+        width = x1 - x0
+        if cols_b.size == 0 and cols_d.size == 0:
+            out[name] = None
+            continue
+        end = cols_b.max() + 1 if cols_b.size else 0
+        if cols_d.size:
+            # the dark (lost) part starts where the health ends; digits can hide either side
+            end = max(end, int(cols_d.min())) if cols_b.size else int(cols_d.min())
+        out[name] = round(min(1.0, float(end) / width), 2)
+    return out
+
+
+def read_crowns(img: np.ndarray, lay: Layout) -> dict[str, int]:
+    """Count gold crowns on the end-of-battle screen (opponent's row on top, yours below)."""
+
+    def count(rows):
         n = 0
-        for cx, cy in centers:
-            a = _crop(img, lay.box((cx - 40, cy - 25, cx + 40, cy + 25)))
-            if _frac(_is_gold(a)) > 0.3:
+        for cx in L.CROWN_XS:
+            a = _crop(img, lay.box((cx - 40, rows[0], cx + 40, rows[1])))
+            if _frac(_is_gold(a)) > 0.15:
                 n += 1
         return n
 
-    return {"you": count(L.OWN_CROWN_CENTERS), "opponent": count(L.ENEMY_CROWN_CENTERS)}
+    return {"you": count(L.OWN_CROWN_ROWS), "opponent": count(L.ENEMY_CROWN_ROWS)}
