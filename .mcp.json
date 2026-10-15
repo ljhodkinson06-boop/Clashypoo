@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "clash-royale": {
+      "command": "D:\Claude Pookie\.venv\Scripts\python.exe",
+      "args": ["-m", "crharness", "serve"],
+      "cwd": "D:\Claude Pookie",
+      "env": {
+        "CR_SHOT_SCALE": "0.5",
+        "CR_ALLOW_LADDER": "0"
+      }
+    }
+  }
+}
