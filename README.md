@@ -3,6 +3,9 @@
 A Python harness that lets agents (LLMs over MCP, scripts, RL loops) see and play
 Clash Royale running in MuMuPlayer on Windows.
 
+> For any other game (a Windows window or any Android app), see
+> [gameharness/README.md](gameharness/README.md).
+
 * **Perception**: ~20 ms screenshots through MuMu's own `external_renderer_ipc.dll`
   (ADB `screencap` fallback, ~450 ms), plus pixel readers for screen type, elixir
   (with fraction), hand slots, the selected card, and end-of-battle crowns.
