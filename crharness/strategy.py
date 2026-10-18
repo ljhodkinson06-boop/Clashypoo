@@ -41,9 +41,13 @@ class Params:
 
     push_elixir: float = 9.3  # bank this much before pushing without a win condition (x1 elixir)
     push_elixir_double: float = 7.5  # ... in double/triple elixir
-    win_push_elixir: float = 7.5  # start a push with a win condition card from this much (x1)
+    win_push_elixir: float = 7.0  # start a push with a win condition card from this much (x1)
     win_push_elixir_double: float = 6.0
-    reserve_after_push: float = 2.0  # keep this much for defence after an offensive play
+    reserve_after_push: float = 2.0  # keep this much for defence after an offensive play (x2/x3)
+    reserve_single: float = 4.0  # ... in single elixir, where it refills slowly
+    opener_s: float = 4.0  # play a first card by now: early tempo beats waiting for the opponent
+    low_tower_hp: float = 0.3  # an enemy tower this low gets pushed at lower elixir
+    low_tower_bonus: float = 1.5  # elixir knocked off the push threshold for it
     support_elixir: float = 5.0  # elixir needed to add a card behind an ongoing counter-push
     threat_y: float = 19.5  # enemies closer than this row are incoming
     early_building_y: float = 23.0  # big enemy units this close get a pulling building early
@@ -53,7 +57,9 @@ class Params:
     small_spell_min_units: int = 3
     finish_tower_hp: float = 0.08  # Lightning-class spell a tower at or below this fraction
     value_spell_keep: float = 2.0  # elixir to keep after an offensive spell
-    leak_elixir: float = 9.6  # at this elixir, any sensible play beats wasting the regen
+    leak_elixir: float = 9.6  # at this elixir, any sensible play beats wasting the regen (x1)
+    leak_elixir_double: float = 9.0  # refill is faster in double/triple elixir: spend earlier
+    leak_elixir_triple: float = 8.5
     aggression: float = 0.5  # 0 = defend and counter-push only, 1 = push whenever possible
 
 
@@ -99,7 +105,7 @@ class Group:
     @property
     def value(self) -> float:
         """Rough elixir value of the group, from unit sizes."""
-        return sum(4.5 if u.get("size", 0) >= BIG_SIZE else 3.0 if u.get("size", 0) >= MEDIUM_SIZE else 1.2
+        return sum(5.5 if u.get("size", 0) >= BIG_SIZE else 3.0 if u.get("size", 0) >= MEDIUM_SIZE else 1.2
                    for u in self.units)
 
 
@@ -108,7 +114,7 @@ class Move:
     slot: int
     card: str
     target: tuple[float, float]
-    intent: str  # defend | spell | push | support | finish | leak
+    intent: str  # defend | opener | spell | push | support | finish | leak
     reason: str
     lane: str | None = None
 
@@ -132,10 +138,14 @@ def cluster(units: list[dict], radius: float = 3.0) -> list[Group]:
                   front_y=min(u["y"] for u in g)) for g in groups]
 
 
-def clamp_own_side(x: float, y: float) -> tuple[float, float]:
-    """Keep a troop/building drop on your side and off the tower footprints."""
+POCKET_MAX_Y = 20.0  # once an enemy princess tower falls, troops can drop up to here in its lane
+
+
+def clamp_own_side(x: float, y: float, max_y: float = OWN_MAX_Y) -> tuple[float, float]:
+    """Keep a troop/building drop on your side (or in an opened pocket, max_y) and off the
+    tower footprints."""
     x = min(17.5, max(0.5, x))
-    y = min(OWN_MAX_Y, max(0.5, y))
+    y = min(max_y, max(0.5, y))
     for tx, ty in OWN_TOWERS.values():  # princess towers occupy ~3x3 tiles
         if abs(x - tx) < 1.8 and abs(y - ty) < 1.8:
             y = ty + 2.2 if y >= ty else ty - 2.2
@@ -273,8 +283,8 @@ class Strategy:
         hand = self._hand(st)
         if not hand:
             return None
-        for step in (self._defend, self._finish_towers, self._value_spell, self._support_counterpush,
-                     self._push, self._avoid_leak):
+        for step in (self._defend, self._opener, self._finish_towers, self._value_spell,
+                     self._support_counterpush, self._push, self._avoid_leak):
             move = step(st, hand)
             if move is not None:
                 self.last_reason = move.reason
@@ -294,11 +304,16 @@ class Strategy:
             if g.value <= 1.5 and not urgent:
                 continue  # a lone small unit: the tower handles it, save elixir for real pushes
             allies = self._allies_near(st, g)
-            spent = sum(p.cost for p in self._recent(now, 8.0, g.lane, "defend"))
-            have = spent + 1.5 * len(allies)
+            recent = self._recent(now, 8.0, g.lane, "defend")
+            spent = sum(p.cost for p in recent)
+            fresh = sum(1 for p in recent if p.card.kind == "troop")  # already among `allies`
+            have = spent + 1.5 * max(0, len(allies) - fresh)
             if have > self.p.overcommit * g.value and not (urgent and not allies):
                 continue  # enough is already committed: trade elixir positively
-            if self._recent(now, self.p.defend_cooldown_s, g.lane, "defend") and not urgent:
+            if len(allies) >= g.count and not g.big and not urgent:
+                continue  # our troops are already on it
+            if (self._recent(now, self.p.defend_cooldown_s, g.lane, "defend") and not urgent
+                    and have >= 0.8 * g.value):
                 continue  # let the last defender land and engage first
             move = self._answer(st, hand, g, urgent, early_only=g.front_y >= self.p.threat_y)
             if move is not None:
@@ -362,9 +377,14 @@ class Strategy:
         # troops: meet the push inside princess tower range (y <= ~11) so the tower helps
         inward = 0.5 if g.lane == "left" else -0.5
         target = clamp_own_side(gx + inward, gy - 1.0 if urgent else min(gy - 2.5, 11.0))
+        ranged = c.name in K.RANGED
+        if ranged:  # shoot from behind the fight, inside tower range
+            target = clamp_own_side(gx + inward, min(gy - 4.0, 9.5))
         score, why = 1.2, "defender"
         if c.has("splash") and g.count >= 2 and not (g.big and g.count == 1):
             score, why = 3.3 + 0.2 * min(g.count, 4), "splash vs group"
+            if not ranged:  # melee splash (Valkyrie, Dark Prince...) lands on top of the group
+                target = clamp_own_side(g.x, min(gy - 0.5, OWN_MAX_Y))
         elif c.has("dps") and (g.big or g.count == 1):
             score, why = 3.4 + (0.6 if g.big else 0), "high dps vs big unit"
         elif c.hits_air and maybe_air and not c.has("swarm", "cycle"):
@@ -384,6 +404,10 @@ class Strategy:
             score -= 2.0 if g.has_air else 1.3  # a flyer this card can't touch is (or may be) there
         if g.swarm and c.has("swarm") and not c.has("splash"):
             score -= 1.5  # swarms trade badly into groups with splash support
+        if g.swarm and c.has("dps") and not c.has("splash"):
+            score -= 1.5  # single-target damage gets surrounded by swarms (Mini P.E.K.K.A rule)
+        if ranged and st.towers.get(f"own_{g.lane}") == 0.0 and not self._allies_near(st, g):
+            score -= 1.0  # fragile ranged troops need a tower or a front-liner: never alone
         return score, target, why
 
     # 2. spells ---------------------------------------------------------------
@@ -394,8 +418,8 @@ class Strategy:
                 continue
             for h, c in hand:
                 if c.kind == "spell" and c.has("spell_big", "spell_small") and (st.elixir or 0) >= c.cost:
-                    if c.has("spell_small") and hp > 0.02:
-                        continue  # a small spell won't finish it
+                    if c.has("spell_small") and hp > 0.012:
+                        continue  # small spells do ~1% of a tower: only for the last few hit points
                     return Move(h.slot, c.name, ENEMY_TOWERS[side], "finish",
                                 f"enemy {side} tower at {hp:.0%}: finish it", side)
         # last 30 s of regulation or overtime and not ahead: chip the weaker tower with spells
@@ -460,30 +484,40 @@ class Strategy:
         """Turn a lone unit into a push: back up our own fresh push, or defenders that
         survived and are walking up a lane."""
         now, elixir = st.timestamp, st.elixir or 0
-        if self.p.aggression <= 0.1 or any(g.front_y < 15 for g in self._groups(st)):
+        if self.p.aggression <= 0.1 or self._unanswered(st, 15.0):
             return None
         own_push = next((p for p in reversed(self._recent(now, 4.0, intent="push"))
                          if p.card.kind == "troop"), None)
         if own_push and not self._recent(now, now - own_push.t, own_push.lane, "support"):
             lane, back_y = own_push.lane, own_push.target[1]
         else:
-            has_win = any(c.has("win_condition") and c.kind == "troop" and elixir >= c.cost + 1 for _, c in hand)
-            if elixir < self.p.support_elixir and not has_win:
-                return None  # a win condition in front of survivors is worth it even when low
-            movers = [a for a in st.allies if 11.0 <= a["y"] <= 21.0]
+            win_reserve = 1.0 if self.multiplier(st) == 1 else 0.0
+            has_win = any(c.has("win_condition") and c.kind == "troop" and elixir >= c.cost + win_reserve
+                          for _, c in hand)
+            movers = [a for a in st.allies if 11.0 <= a["y"] <= 27.0]
             by_lane = {s: [a for a in movers if (a["x"] < CENTER_X) == (s == "left")] for s in LANE_X}
             lane = max(by_lane, key=lambda s: sum(0.5 + a.get("size", 0) for a in by_lane[s]))
-            if sum(0.5 + a.get("size", 0) for a in by_lane[lane]) < 1.8:
-                return None  # one lone skeleton isn't a push worth feeding
+            if not by_lane[lane]:
+                return None
+            if elixir < self.p.support_elixir and not has_win and not self._lane_open_or_low(st, lane):
+                return None  # a win condition in front of survivors is worth it even when low
+            # a tank in front of even one survivor makes a push; anything else needs more on the field
+            if sum(0.5 + a.get("size", 0) for a in by_lane[lane]) < (1.0 if has_win else 1.8):
+                return None
             if self._recent(now, 6.0, lane, "support"):
                 return None
             back_y = min(a["y"] for a in by_lane[lane])
+            at_tower = [a for a in by_lane[lane] if a["y"] >= 21]
+            if at_tower and elixir < 8 and not self._lane_open_or_low(st, lane):
+                return None  # the push is already hitting the tower: don't overcommit, wait
         options = []
-        reserve = self.p.reserve_after_push + (1.0 if self.multiplier(st) == 1 else 0.0)
+        finishing = self._lane_open_or_low(st, lane)
+        reserve = 0.0 if finishing else self.p.reserve_single if self.multiplier(st) == 1 else self.p.reserve_after_push
+        win_reserve = 1.0 if self.multiplier(st) == 1 and not finishing else 0.0
         for h, c in hand:
             if c.kind in ("spell", "building"):
                 continue
-            if elixir - c.cost < (1.0 if c.has("win_condition") else reserve):
+            if elixir - c.cost < (win_reserve if c.has("win_condition") else reserve):
                 continue
             if c.has("cycle", "swarm") and not c.has("win_condition"):
                 continue
@@ -493,9 +527,23 @@ class Strategy:
         if not options:
             return None
         _, _, h, c = max(options, key=lambda o: (o[0], o[1]))
-        y = OWN_MAX_Y if c.targets == K.BUILDINGS else min(OWN_MAX_Y, back_y - 1.5)
-        target = clamp_own_side(LANE_X[lane], y)
+        max_y = self._max_y(st, lane)
+        y = max_y if c.targets == K.BUILDINGS else min(max_y, back_y - 1.5)
+        target = clamp_own_side(LANE_X[lane], y, max_y)
         return Move(h.slot, c.name, target, "support", f"back up the push in the {lane} lane", lane)
+
+    def _unanswered(self, st: GameState, row: float) -> bool:
+        """Enemy groups past `row` that our own troops aren't already fighting."""
+        return any(g.front_y < row and (g.big or len(self._allies_near(st, g)) < g.count)
+                   for g in self._groups(st))
+
+    def _lane_open_or_low(self, st: GameState, lane: str) -> bool:
+        """The enemy tower in this lane is down (king exposed) or nearly down."""
+        hp = st.towers.get(f"enemy_{lane}")
+        return hp is not None and hp <= self.p.low_tower_hp
+
+    def _max_y(self, st: GameState, lane: str) -> float:
+        return POCKET_MAX_Y if st.towers.get(f"enemy_{lane}") == 0.0 else OWN_MAX_Y
 
     def _push(self, st: GameState, hand) -> Move | None:
         elixir = st.elixir or 0
@@ -505,17 +553,29 @@ class Strategy:
             need = self.p.win_push_elixir if mult == 1 else self.p.win_push_elixir_double
         else:
             need = self.p.push_elixir if mult == 1 else self.p.push_elixir_double
-        need -= 2.0 * (self.p.aggression - 0.5)
+        aggression = self.p.aggression + (0.3 if (st.battle_elapsed_s or 0) >= 180 else 0.0)  # overtime
+        need -= 2.0 * (aggression - 0.5)
+        lane = self._choose_push_lane(st)
+        hp = st.towers.get(f"enemy_{lane}")
+        if hp is not None and 0 < hp <= self.p.low_tower_hp:
+            need -= self.p.low_tower_bonus  # a low tower is worth pushing for
         if elixir < need:
             return None
-        if any(g.front_y < 17.0 for g in self._groups(st)):
+        if self._unanswered(st, 17.0):
             return None  # enemy troops on our side: keep the elixir for defence
-        lane = self._choose_push_lane(st)
         lx = LANE_X[lane]
+        allies_ahead = any(abs(a["x"] - lx) < 3 and a["y"] > 9 for a in st.allies)
+        # enemy units waiting on their side of this lane (a defensive building, ranged troops)
+        defenders = any(abs(u["x"] - lx) < 4 and u["y"] >= 17 for u in st.enemies)
         options = []
         for h, c in hand:
-            if c.kind == "spell" or elixir - c.cost < self.p.reserve_after_push:
+            if c.kind == "spell":
                 continue
+            if elixir - c.cost < (1.0 if c.has("win_condition") else self.p.reserve_after_push):
+                continue
+            lone_support = c.has("support", "splash") and not c.has("win_condition", "tank", "mini_tank", "spawner")
+            if lone_support and not allies_ahead:
+                continue  # support troops never go alone: they need a tank in front
             if c.has("cycle", "swarm") and not c.has("win_condition"):
                 continue  # cheap units alone at the bridge just feed the enemy elixir
             if c.has("win_condition") and c.kind != "building":
@@ -531,7 +591,7 @@ class Strategy:
                 rank = 3.5  # a sturdy front-liner first; damage dealers follow behind it
                 target = (lx, OWN_MAX_Y)
             elif c.has("dps"):
-                rank = 3
+                rank = 4 if defenders else 3  # high damage breaks a defensive building first
                 target = (lx, OWN_MAX_Y)
             elif c.has("support", "splash"):
                 rank = 2
@@ -542,15 +602,45 @@ class Strategy:
             else:
                 rank = 1
                 target = (lx, OWN_MAX_Y)
-            options.append((rank + self.rng.random() * 0.5, h, c, clamp_own_side(*target)))
+            if c.kind != "building" and target[1] >= OWN_MAX_Y:
+                target = (target[0], self._max_y(st, lane))  # pocket drop once their tower is down
+            options.append((rank + self.rng.random() * 0.5, h, c, clamp_own_side(*target, self._max_y(st, lane))))
         if not options:
             return None
         _, h, c, target = max(options, key=lambda o: o[0])
         self._push_lane = lane
         return Move(h.slot, c.name, target, "push", f"{elixir:.1f} elixir and no threats: push {lane}", lane)
 
+    def _opener(self, st: GameState, hand) -> Move | None:
+        """First card within a few seconds: early tempo makes the opponent react, and waiting
+        for them to commit first just loses elixir to the cap."""
+        if self.history or (st.battle_elapsed_s or 0) < self.p.opener_s:
+            return None
+        if any(g.front_y < 20 for g in self._groups(st)):
+            return None  # they opened first: _defend answers that
+        lane = self._choose_push_lane(st)
+        options = []
+        for h, c in hand:
+            if c.kind == "spell" or (st.elixir or 0) < c.cost:
+                continue
+            if c.kind == "building":
+                rank, target = (3 if c.has("spawner") else 1), self._free_building_spot(st.timestamp, lane)
+            elif c.has("win_condition") and not c.has("tank"):
+                continue  # a lone Hog at the bridge in the first seconds walks into a full defence
+            elif c.has("tank"):
+                rank, target = 1, clamp_own_side(LANE_X[lane], 1.5)
+            else:  # a cheap troop behind the tower: it cycles and can join a slow push
+                rank, target = 2 - c.cost / 10, clamp_own_side(LANE_X[lane], 2.5)
+            options.append((rank, h, c, target))
+        if not options:
+            return None
+        _, h, c, target = max(options, key=lambda o: o[0])
+        return Move(h.slot, c.name, target, "opener", "opening tempo: first card early", lane)
+
     def _avoid_leak(self, st: GameState, hand) -> Move | None:
-        if (st.elixir or 0) < self.p.leak_elixir:
+        mult = self.multiplier(st)
+        limit = {1: self.p.leak_elixir, 2: self.p.leak_elixir_double}.get(mult, self.p.leak_elixir_triple)
+        if (st.elixir or 0) < limit:
             return None
         lane = self._choose_push_lane(st)
         troops = [(c.cost, h, c) for h, c in hand if c.kind != "spell"]

@@ -13,7 +13,9 @@ import time
 from mcp.server.mcpserver import Image, MCPServer
 
 from . import layout as L
+from .bot import play_battle
 from .game import ClashRoyale
+from .strategy import Strategy
 
 SHOT_SCALE = float(os.environ.get("CR_SHOT_SCALE", "0.5"))
 ALLOW_LADDER = os.environ.get("CR_ALLOW_LADDER") == "1"
@@ -37,15 +39,28 @@ ARENA COORDINATES (used by play_card): 18 x 32 tile grid, origin at YOUR bottom-
   `look(grid=True)` draws this grid with labels on the screenshot.
 
 CARDS: hand slots are 0-3 from left to right. The harness only knows card names after
-they are labelled: during a battle, call `label_card(slot, name, cost, kind)` once per
-card in the deck (read names/costs from the screenshot). After that, `hand` entries carry
-name, cost, kind and `playable` (enough elixir).
+they are labelled: during a battle, call `label_card(slot, name)` once per card in the
+deck (read names from the screenshot; cost and kind come from the built-in card table,
+or pass them). Evolution cards look different once their evolution is charged (a purple
+glow): label that look too when you see it. After that, `hand` entries carry name, cost,
+kind and `playable` (enough elixir).
+
+STATE also carries `enemies` / `allies` (troops seen by their health bars, as tile
+positions with a rough `size` and an `air` flag) and `towers` (princess tower health 0..1).
 
 Elixir: starts at 5, max 10, ~1 per 2.8 s (2x in the last minute, 3x in overtime).
-A battle lasts 3:00 plus overtime. Play fast: everything is real time.
+A battle lasts 3:00 plus overtime. Everything is real time: a Hog Rider reaches a tower
+~4 s after crossing the bridge, faster than you can look and decide.
 
-Typical loop: start_training_match -> label your cards -> repeat [get_state / look ->
-play_card] until screen is battle_end -> finish_battle.
+So DON'T micro-manage with play_card. Use `autoplay(seconds)`: the built-in strategy
+engine defends, counter-pushes, spends spells and manages elixir in real time. You steer
+it between calls: `lane` (where to attack), `aggression` (0 defensive .. 1 all-in), and
+read back what it did. `suggest_move` shows what it would do right now. Call
+`strategy_guide` once for the principles (elixir trades, pulling with buildings,
+counter-pushing, spell value, game phases) and how the engine applies them.
+
+Typical loop: start_training_match -> label your cards -> repeat autoplay(45) and adjust
+lane/aggression from the returned summary -> finish_battle.
 """
 
 mcp = MCPServer("clash-royale", instructions=INSTRUCTIONS)
@@ -170,6 +185,65 @@ def wait_for_elixir(amount: float, timeout_s: float = 10.0) -> dict:
         time.sleep(0.1)
 
 
+# ------------------------------------------------------------------- strategy
+
+_strategy: Strategy | None = None
+_strategy_battle: float | None = None
+
+
+def strategy() -> Strategy:
+    """One Strategy per battle, so its memory (plays, flyers seen) carries across calls."""
+    global _strategy, _strategy_battle
+    g = game()
+    if _strategy is None or g._battle_started_at != _strategy_battle:
+        _strategy, _strategy_battle = Strategy(), g._battle_started_at
+    return _strategy
+
+
+@mcp.tool()
+def autoplay(seconds: float = 45, lane: str | None = None, aggression: float | None = None) -> dict:
+    """Let the strategy engine play the current battle for up to `seconds` (max 120), or
+    until it ends. lane: "left"/"right" to focus attacks there (None = engine picks the
+    weaker enemy tower). aggression: 0 = defend and counter-push only, 0.5 = default,
+    1 = push whenever possible. Settings persist for the rest of the battle.
+    Returns the plays made (with reasons), whether the battle ended, and the last state."""
+    g = game()
+    st = g.state()
+    if st.screen != "battle":
+        return {"ok": False, "reason": f"not in a battle (screen={st.screen})"}
+    strat = strategy()
+    if lane is not None:
+        strat.preferred_lane = lane if lane in ("left", "right") else None
+    if aggression is not None:
+        strat.p.aggression = max(0.0, min(1.0, aggression))
+    out = play_battle(g, strat, duration_s=max(1.0, min(seconds, 120.0)), log=lambda _line: None)
+    last = out["last_state"] or {}
+    return {"ok": True, "ended": out["ended"], "plays": out["plays"],
+            "towers": last.get("towers"), "elixir": last.get("elixir"),
+            "battle_elapsed_s": last.get("battle_elapsed_s")}
+
+
+@mcp.tool()
+def suggest_move() -> dict:
+    """What the strategy engine would play right now (slot, card, target tile, intent,
+    reason), without playing it. Pass the result to play_card to follow it."""
+    g = game()
+    st = g.state()
+    strat = strategy()
+    strat.observe(st)
+    move = strat.decide(st)
+    return {"move": move.to_dict() if move else None, "state": st.to_dict()}
+
+
+@mcp.tool()
+def strategy_guide() -> str:
+    """The Clash Royale strategy guide (STRATEGY.md): principles and how the engine uses them."""
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parent.parent / "STRATEGY.md"
+    return path.read_text(encoding="utf-8") if path.exists() else "STRATEGY.md not found"
+
+
 # ----------------------------------------------------------------- navigation
 
 @mcp.tool()
@@ -208,8 +282,9 @@ def go_home() -> dict:
 # ---------------------------------------------------------------------- cards
 
 @mcp.tool()
-def label_card(slot: int, name: str, cost: int, kind: str) -> dict:
-    """Teach the recogniser the card in hand slot 0-3 (battle only). kind: troop, spell or building.
+def label_card(slot: int, name: str, cost: int | None = None, kind: str | None = None) -> dict:
+    """Teach the recogniser the card in hand slot 0-3 (battle only). Cost and kind (troop,
+    spell, building) default to the built-in card table; pass them for cards it lacks.
     Use slot=-1 for the small 'Next' card. Labelling the same name again adds another sample."""
     return game().label_card(None if slot == -1 else slot, name, cost, kind)
 

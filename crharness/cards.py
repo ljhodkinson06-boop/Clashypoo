@@ -127,6 +127,21 @@ class CardLibrary:
             return None
         return self.cards[name].kind
 
+    def render(self, path: Path | str) -> None:
+        """Save an image of every stored sample, one row per card, to audit the labels."""
+        from PIL import Image, ImageDraw
+
+        names = sorted(self.cards)
+        cols = max((len(self.cards[n].samples) for n in names), default=1)
+        sheet = Image.new("RGB", (140 + 50 * cols, 70 * max(1, len(names))), (255, 255, 255))
+        draw = ImageDraw.Draw(sheet)
+        for row, name in enumerate(names):
+            draw.text((4, row * 70 + 28), name, fill=(0, 0, 0))
+            for col, s in enumerate(self.cards[name].samples):
+                t = (s - s.min()) / max(float(s.max() - s.min()), 1e-9) * 255
+                sheet.paste(Image.fromarray(t.astype(np.uint8)).resize((48, 64)), (140 + 50 * col, row * 70))
+        sheet.save(path)
+
     def summary(self) -> list[dict]:
         return [{"name": c.name, "cost": c.cost, "kind": c.kind, "samples": len(c.samples)}
                 for c in sorted(self.cards.values(), key=lambda c: c.name)]

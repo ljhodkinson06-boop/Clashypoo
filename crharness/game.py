@@ -47,8 +47,10 @@ class GameState:
     # (closest to your back wall first). Approximate: +-1 tile, overlapping units merge.
     enemies: list[dict] = field(default_factory=list)
     allies: list[dict] = field(default_factory=list)
-    # Princess tower health 0..1 (0 = destroyed, None = bar hidden this frame).
+    # Princess tower health 0..1 (0 = destroyed, None = not readable this frame) and,
+    # when the printed number could be read, exact hit points.
     towers: dict = field(default_factory=dict)
+    tower_hp: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -75,6 +77,9 @@ class ClashRoyale:
         self._seen_empty = [False] * 4  # slot observed empty since its last identification
         self.background = V.Background()  # empty-arena model for unit sizes; reset each battle
         self._tower_zero_since: dict[str, float] = {}
+        self._hp: dict[str, int] = {}  # confirmed hit points per tower (only ever decrease)
+        self._hp_max: dict[str, int] = {}
+        self._hp_pending: dict[str, int] = {}
 
     # --------------------------------------------------------- perception
     def frame(self) -> np.ndarray:
@@ -94,6 +99,7 @@ class ClashRoyale:
                 self._battle_started_at = time.time()
                 self.background.reset()
                 self._tower_zero_since.clear()
+                self._hp, self._hp_max, self._hp_pending = {}, {}, {}
                 self._played, self._incoming, self._seen_empty = [], [None] * 4, [False] * 4
             st.battle_elapsed_s = round(time.time() - self._battle_started_at, 1)
             st.elixir = V.read_elixir(img, lay)
@@ -121,13 +127,34 @@ class ClashRoyale:
             self.background.update(img)
             units = V.detect_units(img, lay, self.background)
             st.enemies, st.allies = units["enemies"], units["allies"]
+            st.tower_hp = self._confirm_hp(V.read_tower_hp(img, lay))
             st.towers = self._smooth_towers(V.read_towers(img, lay))
+            for name, hp in st.tower_hp.items():  # exact numbers beat the bar estimate
+                if st.towers.get(name) == 0.0:
+                    st.tower_hp[name] = 0
+                elif hp is not None:
+                    st.towers[name] = round(hp / self._hp_max[name], 3)
         else:
             if screen == "battle_end":
                 st.crowns = V.read_crowns(img, lay)
             if screen in ("home", "battle_end"):
                 self._battle_started_at = None
         return st
+
+    def _confirm_hp(self, readings: dict) -> dict:
+        """Accept a tower's hit points once two consecutive reads agree; ignore increases
+        (towers don't heal), so a half-covered number can't fake a big drop."""
+        out = {}
+        for name, v in readings.items():
+            cur = self._hp.get(name)
+            if v is not None and (cur is None or v <= cur):
+                prev = self._hp_pending.get(name)
+                if prev is not None and abs(v - prev) <= max(60, prev // 10):
+                    self._hp[name] = cur = v
+                    self._hp_max[name] = max(self._hp_max.get(name, 0), v)
+                self._hp_pending[name] = v
+            out[name] = cur
+        return out
 
     def _smooth_towers(self, towers: dict) -> dict:
         """A tower only counts as destroyed after reading 0 for 1.5 s: spell flashes and

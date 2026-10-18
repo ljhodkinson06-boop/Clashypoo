@@ -4,10 +4,11 @@
   shot [out.png] [--grid]       save a screenshot (optionally with the tile grid)
   play SLOT X Y | play SLOT LANDMARK
   label SLOT NAME COST KIND     teach the recogniser a card in hand (battle only)
-  cards                         list labelled cards
+  cards [--show out.png]        list labelled cards (--show: image of all samples, to audit)
   train                         start a Training Camp match
   home                          return to the home screen
-  bot [--matches N] [--ladder]  run the example heuristic bot (training by default)
+  bot [--matches N] [--lane left|right] [--aggression 0..1] [--ladder]
+                                play with the strategy engine (Training Camp by default)
   serve                         run the MCP server on stdio
 """
 
@@ -51,7 +52,12 @@ def main(argv: list[str]) -> int:
         slot = None if args[0] in ("next", "-1") else int(args[0])
         print(json.dumps(cr.label_card(slot, args[1], int(args[2]), args[3] if len(args) > 3 else None)))
     elif cmd == "cards":
-        print(json.dumps(cr.library.summary(), indent=2))
+        if "--show" in args:
+            out = args[args.index("--show") + 1] if len(args) > args.index("--show") + 1 else "cards.png"
+            cr.library.render(out)
+            print(out)
+        else:
+            print(json.dumps(cr.library.summary(), indent=2))
     elif cmd == "train":
         print(json.dumps(cr.start_training_match().to_dict()))
     elif cmd == "home":

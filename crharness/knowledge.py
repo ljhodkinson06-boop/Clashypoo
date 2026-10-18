@@ -185,6 +185,62 @@ _CARDS = [
 # Spells that only hit ground units.
 GROUND_ONLY_SPELLS = {"The Log", "Barbarian Barrel", "Earthquake"}
 
+# Troops that attack from range: on defence they go *behind* the fight (in tower range),
+# never on top of the enemy. Melee splash troops (Valkyrie, Dark Prince...) go on top.
+RANGED = {
+    "Archers", "Musketeer", "Wizard", "Witch", "Ice Wizard", "Princess", "Three Musketeers", "Dart Goblin",
+    "Electro Wizard", "Hunter", "Executioner", "Magic Archer", "Firecracker", "Spear Goblins", "Bomber",
+    "Mother Witch", "Archer Queen", "Little Prince", "Zappies", "Flying Machine", "Electro Dragon",
+    "Baby Dragon", "Mega Minion", "Minions", "Skeleton Dragons", "Phoenix", "Inferno Dragon",
+}
+
+# Card-specific rules of thumb. Several come from the match learnings of Ethan
+# Houseworth's claude-royale (MIT, https://github.com/houseworthe/claude-royale), an
+# LLM-agent harness that reached ~1800 trophies; the rest are standard play.
+CARD_TIPS = {
+    "Hog Rider": "Always at the bridge (fast, targets buildings); pick the weaker or less defended lane. "
+                 "Cycle cheap cards to get back to it; drop it right after a defence.",
+    "Giant": "Tank in front of a push. Behind the king tower in single elixir to build a big push; at the "
+             "bridge to finish a low tower or in double elixir. Never without support elixir.",
+    "Minion Giant": "Flying tank that only hits buildings: lead pushes with it, support behind.",
+    "Mini P.E.K.K.A": "Tank killer (Giant, Hog, Knight, Valkyrie). Never into swarms: it gets surrounded. "
+                      "Also the answer to a defensive building in front of a low tower.",
+    "P.E.K.K.A": "Tank killer; keep cheap swarm/air support near it.",
+    "Valkyrie": "Drop directly on top of a group of ground troops (e.g. Knight + Musketeer).",
+    "Wizard": "Splash from range: on defence place it back from the enemies, on offence behind the tank.",
+    "Witch": "Splash vs air and ground plus skeleton spawns: behind the tank on offence.",
+    "Bomber": "Ground splash only (can't hit air). Behind other troops, never alone.",
+    "Archers": "Cheap ranged DPS that also hits air; support only, too fragile alone.",
+    "Mega Minion": "Air defence and single-target support; kills the air defence that stops your tank.",
+    "Tombstone": "Pulling building: 4 tiles from the river, ~2 from the centre, placed BEFORE the "
+                 "attacker crosses the bridge. Closer to your towers, never forward.",
+    "Goblin Hut": "Spawner: in the middle it pulls building-targeters and its spear goblins hit air.",
+    "Furnace": "Spawner: fire spirits splash air and ground; a middle placement doubles as a pull.",
+    "Fire Spirit": "1-elixir cycle card with splash vs swarms (air and ground); pairs with a win condition.",
+    "Skeletons": "1-elixir distraction for a single heavy hitter once it reaches your tower.",
+    "The Log": "Ground swarms; it rolls forward from where it lands, so aim just behind the group.",
+    "Lightning": "Hits the 3 toughest units in its radius: support troops clumped at a tower, or the last "
+                 "few hundred hit points of a tower.",
+    "Royal Ghost": "Invisible until it attacks; splash. Good bridge pressure and vs ground support.",
+}
+
+# How to answer common pushes (also from those learnings + standard play).
+MATCHUPS = {
+    "Giant / Golem beatdown": "Pulling building in the middle, tank killer (Mini P.E.K.K.A) on the tank, ranged "
+                              "support behind it; then counter-push the other lane while they are low.",
+    "Hog Rider / Battle Ram": "Place the pulling building BEFORE it crosses; tank killer or cheap swarm on it.",
+    "Balloon / Lava Hound": "Air-capable damage only (spawners, ranged troops, towers); a middle building "
+                            "pulls the Balloon away from the tower.",
+    "Swarms (Skeleton Army, Goblins, Minion Horde)": "Small spell or splash; don't drop single-target troops into them.",
+    "Split push (both lanes)": "Defend reactively in each lane, then counter-push ONE lane.",
+    "Spawner spam (Barbarian Hut, Furnace...)": "Defend efficiently, then out-push them in double elixir.",
+}
+
+
+def tips(name: str | None) -> str | None:
+    card = lookup(name)
+    return CARD_TIPS.get(card.name if card else name or "")
+
 
 def _norm(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name.lower())

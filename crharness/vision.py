@@ -297,6 +297,71 @@ def read_towers(img: np.ndarray, lay: Layout) -> dict[str, float | None]:
     return out
 
 
+_DIGITS: dict[int, np.ndarray] | None = None
+
+
+def _digit_templates() -> dict[int, np.ndarray]:
+    global _DIGITS
+    if _DIGITS is None:
+        import json
+        from pathlib import Path
+
+        raw = json.loads((Path(__file__).with_name("hp_digits.json")).read_text())
+        _DIGITS = {int(k): np.asarray(v, dtype=np.float32) for k, v in raw.items()}
+    return _DIGITS
+
+
+def _norm(a: np.ndarray) -> np.ndarray:
+    a = a - a.mean()
+    n = float(np.linalg.norm(a))
+    return a / n if n else a
+
+
+def read_tower_hp(img: np.ndarray, lay: Layout) -> dict[str, int | None]:
+    """Princess tower hit points read from the digits above/below each health bar.
+
+    None when no confident number is visible (tower destroyed, text covered by an
+    effect, or a glyph that doesn't look like a digit). Digit shapes are the same for
+    both sides; only the fill colour differs.
+    """
+    import cv2
+
+    templates = _digit_templates()
+    out: dict[str, int | None] = {}
+    for name, box in L.TOWER_HP_TEXT.items():
+        x0, y0, x1, y1 = lay.box(box)
+        a = img[y0:y1, x0:x1].astype(np.int16)
+        r, g, b = a[..., 0], a[..., 1], a[..., 2]
+        if name.startswith("enemy"):
+            m = (r > 225) & (g > 205) & (b > 210)
+        else:
+            m = (r > 160) & (g > 200) & (b > 225) & (b >= r + 10)
+        n, lab, stats, _ = cv2.connectedComponentsWithStats(m.astype(np.uint8), connectivity=8)
+        glyphs = []
+        for i in range(1, n):
+            x, y, w, h, area = (int(v) for v in stats[i])
+            if 12 * lay.sy <= h <= 26 * lay.sy and w <= 20 * lay.sx and area >= 20 * lay.sx * lay.sy:
+                glyph = cv2.resize((lab[y:y + h, x:x + w] == i).astype(np.float32), (12, 18),
+                                   interpolation=cv2.INTER_AREA)
+                glyphs.append((x, y, w, h, _norm(glyph)))
+        glyphs.sort(key=lambda t: t[0])
+        value: int | None = None
+        if 1 <= len(glyphs) <= 4:
+            digits, ok = [], True
+            for k, (x, y, w, h, gl) in enumerate(glyphs):
+                scores = {d: float((t * gl).sum()) for d, t in templates.items()}
+                best = max(scores, key=scores.get)
+                if scores[best] < 0.6:
+                    ok = False
+                if k and (x - (glyphs[k - 1][0] + glyphs[k - 1][2]) > 8 * lay.sx or abs(y - glyphs[0][1]) > 4 * lay.sy):
+                    ok = False  # not one row of adjacent digits
+                digits.append(str(best))
+            if ok:
+                value = int("".join(digits))
+        out[name] = value
+    return out
+
+
 def read_crowns(img: np.ndarray, lay: Layout) -> dict[str, int]:
     """Count gold crowns on the end-of-battle screen (opponent's row on top, yours below)."""
 

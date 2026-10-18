@@ -58,6 +58,12 @@ TOWER_BARS = {
     "own_left": ((181, 279, 982, 1009), (148, 978, 180, 1014)),
     "own_right": ((652, 750, 982, 1009), (619, 978, 651, 1014)),
 }
+# Where each princess tower prints its hit points (white digits for the enemy, pale blue
+# for yours); the text sits above the enemy bars and below yours, and drifts a few px.
+TOWER_HP_TEXT = {
+    "enemy_left": (176, 184, 292, 224), "enemy_right": (647, 184, 763, 224),
+    "own_left": (176, 984, 292, 1024), "own_right": (647, 984, 763, 1024),
+}
 # Regions ignored when looking for unit health bars: tower bars/badges, your king's bar
 # (shown once damaged), the opponent banner and the crown counters on the right edge.
 UNIT_SCAN_Y = (110, 1275)
