@@ -10,6 +10,9 @@
   bot [--matches N] [--lane left|right] [--aggression 0..1] [--ladder]
                                 play with the strategy engine (Training Camp by default)
   serve                         run the MCP server on stdio
+  coach [--deck A,B,...] [--voice sapi|print|none] [--verbosity 1..3]
+                                live voice coach (read-only: watches, never plays)
+  coach-serve                   read-only coaching MCP server on stdio
 """
 
 from __future__ import annotations
@@ -28,6 +31,15 @@ def main(argv: list[str]) -> int:
         from .mcp_server import main as serve
 
         serve()
+        return 0
+    if cmd == "coach":
+        from .coach import main as coach
+
+        return coach(args)
+    if cmd == "coach-serve":
+        from .coach_mcp import main as coach_serve
+
+        coach_serve()
         return 0
     if cmd == "bot":
         from .bot import main as bot

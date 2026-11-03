@@ -8,6 +8,7 @@ dependencies = [
     "pillow>=10",
     "opencv-python-headless>=4.8",
     "mcp>=2.3,<3",
+    "edge-tts>=7.3",
 ]
 
 [project.optional-dependencies]

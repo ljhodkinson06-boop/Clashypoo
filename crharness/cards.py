@@ -13,6 +13,7 @@ confirmed (`add_sample`), so recognition improves as you play.
 from __future__ import annotations
 
 import json
+import os
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -41,26 +42,66 @@ class CardLibrary:
         self.path = Path(path)
         self.cards: dict[str, CardInfo] = {}
         self._lock = threading.Lock()
+        self._mtime: float | None = None
+        self._forgotten: set[str] = set()
         self.load()
+
+    def _read(self) -> dict[str, CardInfo]:
+        raw = json.loads(self.path.read_text())
+        return {name: CardInfo(name=name, cost=entry.get("cost"), kind=entry.get("kind"),
+                               samples=[np.asarray(s, dtype=np.float32).reshape(32, 24)
+                                        for s in entry.get("samples", [])])
+                for name, entry in raw.items()}
+
+    def _disk_mtime(self) -> float | None:
+        try:
+            return self.path.stat().st_mtime
+        except OSError:
+            return None
 
     def load(self) -> None:
         if not self.path.exists():
             return
-        raw = json.loads(self.path.read_text())
-        for name, entry in raw.items():
-            samples = [np.asarray(s, dtype=np.float32).reshape(32, 24) for s in entry.get("samples", [])]
-            self.cards[name] = CardInfo(name=name, cost=entry.get("cost"), kind=entry.get("kind"), samples=samples)
+        self._mtime = self._disk_mtime()
+        self.cards.update(self._read())
+
+    def refresh(self) -> list[str]:
+        """Pick up cards another process labelled since we last read or wrote the file
+        (e.g. `label_card` from an agent while the coach runs). Returns the new names."""
+        if self._disk_mtime() == self._mtime:
+            return []
+        with self._lock:
+            return self._merge_disk()
+
+    def _merge_disk(self) -> list[str]:
+        self._mtime = self._disk_mtime()
+        try:
+            disk = self._read()
+        except (OSError, ValueError):
+            return []
+        new = [n for n in disk if n not in self.cards and n not in self._forgotten]
+        for n in new:
+            self.cards[n] = disk[n]
+        return new
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        if self.path.exists() and self._disk_mtime() != self._mtime:
+            self._merge_disk()  # never drop a label another process added
         out = {
             c.name: {"cost": c.cost, "kind": c.kind, "samples": [np.round(s, 5).ravel().tolist() for s in c.samples]}
             for c in self.cards.values()
         }
-        self.path.write_text(json.dumps(out))
+        # Write-then-rename: the bot and the coach can run side by side, and a reader must
+        # never see a half-written file.
+        tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(out))
+        os.replace(tmp, self.path)
+        self._mtime = self._disk_mtime()
 
     def add(self, name: str, cost: int | None, thumb: np.ndarray, kind: str | None = None) -> None:
         with self._lock:
+            self._forgotten.discard(name)
             info = self.cards.get(name) or CardInfo(name=name, cost=cost, kind=kind)
             if cost is not None:
                 info.cost = cost
@@ -98,6 +139,7 @@ class CardLibrary:
         with self._lock:
             removed = self.cards.pop(name, None) is not None
             if removed:
+                self._forgotten.add(name)
                 self.save()
             return removed
 

@@ -151,10 +151,14 @@ class NemuIPC:
 
 
 class Device:
-    def __init__(self, serial: str, adb: str, nemu: NemuIPC | None = None):
+    def __init__(self, serial: str, adb: str, nemu: NemuIPC | None = None, read_only: bool = False):
         self.serial = serial
         self.adb = adb
         self.nemu = nemu
+        # Read-only devices only capture the screen: every input method raises. The coach
+        # runs this way so it can never touch the game (Supercell's fair play rules ban
+        # gameplay automation; watching the screen is what a friend looking on does).
+        self.read_only = read_only
         self.width = self.height = 0
         self._proc: subprocess.Popen | None = None
         self._seq = 0
@@ -165,10 +169,11 @@ class Device:
         return "nemu" if self.nemu else "adb"
 
     @classmethod
-    def connect(cls, serial: str | None = None, instance: int = 0, backend: str | None = None) -> "Device":
+    def connect(cls, serial: str | None = None, instance: int = 0, backend: str | None = None,
+                read_only: bool = False) -> "Device":
         """Connect to a MuMu instance. backend: 'nemu', 'adb' or None (nemu if available)."""
         backend = backend or os.environ.get("CR_BACKEND")
-        dev = cls(serial=serial or find_mumu_serial(instance), adb=find_adb())
+        dev = cls(serial=serial or find_mumu_serial(instance), adb=find_adb(), read_only=read_only)
         if ":" in dev.serial:
             dev._adb("connect", dev.serial, use_serial=False, timeout=15)
         state = dev._adb("get-state", timeout=10).strip()
@@ -272,7 +277,12 @@ class Device:
         return px[:, :, :3].copy()
 
     # ------------------------------------------------------------- input
+    def _check_writable(self) -> None:
+        if self.read_only:
+            raise DeviceError("this device is read-only (coach mode never sends input)")
+
     def tap(self, x: float, y: float) -> None:
+        self._check_writable()
         if self.nemu:
             with self._input_lock:
                 self.nemu.touch_down(x, y)
@@ -283,6 +293,7 @@ class Device:
 
     def swipe(self, x1: float, y1: float, x2: float, y2: float, duration_ms: int = 150) -> None:
         """Press at (x1, y1), move to (x2, y2) over duration_ms, release. Used for card drags."""
+        self._check_writable()
         if self.nemu:
             steps = max(2, int(duration_ms / 16))
             with self._input_lock:
@@ -295,6 +306,7 @@ class Device:
         self.run_fast(f"input swipe {int(x1)} {int(y1)} {int(x2)} {int(y2)} {int(duration_ms)}")
 
     def key(self, keycode: str | int) -> None:
+        self._check_writable()
         self.run_fast(f"input keyevent {keycode}")
 
     def back(self) -> None:
@@ -310,9 +322,11 @@ class Device:
             return ""
 
     def launch_game(self, wait: float = 0) -> None:
+        self._check_writable()
         self.shell(f"am start -n {CR_PACKAGE}/{CR_ACTIVITY}")
         if wait:
             time.sleep(wait)
 
     def stop_game(self) -> None:
+        self._check_writable()
         self.shell(f"am force-stop {CR_PACKAGE}")

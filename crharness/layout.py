@@ -76,6 +76,9 @@ UNIT_SCAN_EXCLUDE = [
 # Your towers' blue cannons/flags look like health bars; ignore them for allies only.
 ALLY_SCAN_EXCLUDE = [(145, 895, 290, 965), (615, 895, 760, 965), (320, 1025, 580, 1080)]
 UNIT_FEET_OFFSET = 30  # a unit stands ~30 px below its health bar
+DEPLOY_MARKER_OFFSET = 95  # the "-N elixir" bubble is ~95 px above the drop point ~1 s after the drop
+DEPLOY_MARKER_MIN_PINK = 0.06  # share of the bubble's box that is its light pink digit (~0.17 seen)
+DEPLOY_MARKER_MIN_LABEL = 0.06  # share of the band above it that is the card-name text (~0.17 seen)
 
 # Home screen.
 HOME_BATTLE_BUTTON = (455, 1250)

@@ -24,8 +24,11 @@ Roles
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 
 GROUND, AIR_GROUND, BUILDINGS = "ground", "air_ground", "buildings"
 
@@ -132,6 +135,7 @@ _CARDS = [
     _t("Elixir Golem", 3, B, "win_condition tank"),
     _t("Battle Healer", 4, G, "mini_tank"),
     _t("Skeleton Dragons", 4, A, "support splash", flying=True),
+    _t("Furnace", 4, A, "support spawner splash"),  # a walking troop since Aug 2025, no longer a building
     _t("Mother Witch", 4, A, "support"),
     _t("Electro Giant", 7, B, "win_condition tank"),
     _t("Phoenix", 4, A, "support splash", flying=True),
@@ -140,6 +144,13 @@ _CARDS = [
     # Newer card, not in the original table; observed in play: flies to the nearest
     # building and ignores troops (a flying Giant), so it's a tank win condition.
     _t("Minion Giant", 4, B, "win_condition tank", flying=True),
+    # Cards added 2025-26 (costs and behaviour from the Clash Royale wiki, Nov 2026).
+    _t("Rune Giant", 4, B, "win_condition tank"),  # also enchants 2 allies' every 3rd hit
+    _t("Goblin Demolisher", 4, G, "splash mini_tank"),  # below 50% HP charges buildings
+    _t("Ronin", 5, G, "mini_tank dps"),  # blocks melee hits and returns double damage
+    _t("Goblin Machine", 5, A, "mini_tank splash"),  # melee mech + air-hitting rocket launcher
+    # 3 elixir as a ground fighter, 6 (flying, ranged) when played with 6+ elixir banked.
+    _t("Spirit Empress", 3, A, "mini_tank dps"),
     # ---- champions
     _t("Golden Knight", 4, G, "champion mini_tank dps"),
     _t("Skeleton King", 4, G, "champion mini_tank splash"),
@@ -147,6 +158,8 @@ _CARDS = [
     _t("Mighty Miner", 4, G, "champion dps mini_tank"),
     _t("Monk", 5, G, "champion mini_tank"),
     _t("Little Prince", 3, A, "champion support"),
+    _t("Boss Bandit", 6, G, "champion mini_tank dps"),
+    _t("Goblinstein", 5, A, "champion win_condition tank"),  # doctor hits air, monster hits buildings
     # ---- spells
     _s("Arrows", 3, "spell_small"),
     _s("Zap", 2, "spell_small"),
@@ -159,12 +172,13 @@ _CARDS = [
     _s("Fireball", 4, "spell_big"),
     _s("Poison", 4, "spell_big"),
     _s("Earthquake", 3, "spell_big"),
-    _s("Void", 3, "spell_big"),
+    _s("Void", 5, "spell_big"),  # 3 -> 5 elixir in the August 2026 update
     _s("Lightning", 6, "spell_big"),
     _s("Rocket", 6, "spell_big"),
     _s("Freeze", 4, "spell_big"),
     _s("Rage", 2, ""),
     _s("Clone", 3, ""),
+    _s("Vines", 3, ""),  # roots the 3 highest-HP troops (air ones are pulled down) for 2.5 s
     _s("Goblin Barrel", 3, "win_condition"),
     _s("Graveyard", 5, "win_condition"),
     # ---- buildings
@@ -175,8 +189,8 @@ _CARDS = [
     _b("Tombstone", 3, G, "building spawner"),
     _b("Goblin Cage", 4, G, "building"),
     _b("Goblin Hut", 4, A, "building spawner"),
-    _b("Furnace", 4, A, "building spawner splash"),
     _b("Elixir Collector", 6, G, "spawner"),
+    _b("Barbarian Hut", 6, G, "building spawner"),
     _b("Mortar", 4, G, "siege win_condition building"),
     _b("X-Bow", 6, G, "siege win_condition building"),
     _b("Goblin Drill", 4, G, "win_condition spawner"),
@@ -192,6 +206,7 @@ RANGED = {
     "Electro Wizard", "Hunter", "Executioner", "Magic Archer", "Firecracker", "Spear Goblins", "Bomber",
     "Mother Witch", "Archer Queen", "Little Prince", "Zappies", "Flying Machine", "Electro Dragon",
     "Baby Dragon", "Mega Minion", "Minions", "Skeleton Dragons", "Phoenix", "Inferno Dragon",
+    "Goblin Demolisher", "Furnace",
 }
 
 # Card-specific rules of thumb. Several come from the match learnings of Ethan
@@ -215,7 +230,8 @@ CARD_TIPS = {
     "Tombstone": "Pulling building: 4 tiles from the river, ~2 from the centre, placed BEFORE the "
                  "attacker crosses the bridge. Closer to your towers, never forward.",
     "Goblin Hut": "Spawner: in the middle it pulls building-targeters and its spear goblins hit air.",
-    "Furnace": "Spawner: fire spirits splash air and ground; a middle placement doubles as a pull.",
+    "Furnace": "Ranged troop (since Aug 2025) that keeps sending fire spirits; they splash air and ground. "
+               "Behind a tank or in the back to build a push. It no longer pulls building-targeters.",
     "Fire Spirit": "1-elixir cycle card with splash vs swarms (air and ground); pairs with a win condition.",
     "Skeletons": "1-elixir distraction for a single heavy hitter once it reaches your tower.",
     "The Log": "Ground swarms; it rolls forward from where it lands, so aim just behind the group.",
@@ -266,3 +282,51 @@ def lookup(name: str | None) -> Card | None:
 def canonical_name(name: str) -> str:
     card = lookup(name)
     return card.name if card else name
+
+
+# Researched per-card facts (level 11, 2026 patches applied, Deck Shop counters): see
+# COACHING.md for sources and grades, research/ to rebuild.
+FACTS_PATH = Path(__file__).resolve().parent.parent / "data" / "knowledge" / "cards.json"
+TOWER_HP = 3052  # princess tower at level 11 (Tower Princess)
+
+
+@lru_cache(maxsize=1)
+def _facts() -> dict:
+    try:
+        data = json.loads(FACTS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"cards": {}, "spell_kills": {}, "tower": {}}
+    data["_by_norm"] = {_norm(n): n for n in data["cards"]}
+    return data
+
+
+def facts(name: str | None) -> dict | None:
+    """Researched facts for a card: stats, 2026 patches, counters, synergies, what it kills.
+
+    Accepts the same loose names as `lookup` ("mini pekka", "log").
+    """
+    if not name:
+        return None
+    data = _facts()
+    card = lookup(name)
+    key = data["_by_norm"].get(_norm(card.name if card else name))
+    if key is None:
+        return None
+    out = {"name": key, **data["cards"][key]}
+    kills = {k: v for k, v in data["spell_kills"].items() if k == key or k.startswith(key + " (")}
+    if kills:
+        out["spell_kills"] = kills
+    if key in data["tower"].get("shots_to_kill", {}):
+        out["tower_shots_to_kill"] = data["tower"]["shots_to_kill"][key]
+    ct = out.get("ct_damage")
+    if out.get("type") == "spell" and ct:
+        out["finishes_tower_below"] = round(ct / TOWER_HP, 3)
+    return out
+
+
+def finishes_tower(spell: str | None, tower_frac: float | None) -> bool | None:
+    """Would this spell's crown-tower damage take a princess tower at `tower_frac` health?"""
+    f = facts(spell)
+    if f is None or tower_frac is None or not f.get("finishes_tower_below"):
+        return None
+    return tower_frac <= f["finishes_tower_below"]

@@ -362,6 +362,48 @@ def read_tower_hp(img: np.ndarray, lay: Layout) -> dict[str, int | None]:
     return out
 
 
+def deploy_markers(img: np.ndarray, lay: Layout) -> list[tuple[float, float]]:
+    """Tiles where your own cards were just deployed.
+
+    For ~1.2 s after a drop the game floats a magenta elixir-drop bubble with a light pink
+    "-N" in it, under the card's name in cream-white text. The bubble pops in low and rises
+    about 2.5 tiles; L.DEPLOY_MARKER_OFFSET maps it to the drop tile ~1 s after the drop
+    (watcher.MARKER_READ_S), so callers track it until then. Works for troops, buildings and
+    spells alike; the opponent's plays show no bubble.
+
+    The pink digit and the name label above it tell the bubble from other magenta: towers
+    tinted while hit, health bars, elixir effects.
+    """
+    import cv2
+
+    y0, y1 = lay.px(0, L.UNIT_SCAN_Y[0])[1], lay.px(0, L.UNIT_SCAN_Y[1])[1]
+    a = img[y0:y1].astype(np.int16)
+    k = max(1, round(3 * lay.sx))
+    m = cv2.dilate(_is_magenta(a).astype(np.uint8), np.ones((k, k), np.uint8))  # the digit splits the ring
+    n, _, stats, cents = cv2.connectedComponentsWithStats(m, connectivity=8)
+    blobs = []
+    for i in range(1, n):
+        x, y, w, h, area = (int(v) for v in stats[i])
+        if not (area >= 120 * lay.sx * lay.sy and 20 * lay.sx <= w <= 60 * lay.sx and h <= 70 * lay.sy):
+            continue
+        box = a[y:y + h, x:x + w]
+        pink = ((box[..., 0] > 220) & (box[..., 1] > 120) & (box[..., 1] < 190) & (box[..., 2] > 220)).mean()
+        above = a[max(0, y - round(50 * lay.sy)):y, max(0, x - round(40 * lay.sx)):x + w + round(40 * lay.sx)]
+        label = float((above.min(axis=2) > 215).mean()) if above.size else 0.0
+        if pink < L.DEPLOY_MARKER_MIN_PINK or label < L.DEPLOY_MARKER_MIN_LABEL:
+            continue
+        cx, cy = cents[i]
+        tx, ty = lay.px_to_tile(cx, y0 + cy + L.DEPLOY_MARKER_OFFSET * lay.sy)
+        # a card being dragged lifts its own magenta cost badge into view below the arena
+        if 0 <= tx <= L.ARENA_COLS and 0 <= ty <= L.ARENA_ROWS:
+            blobs.append((area, (tx, ty)))
+    out: list[tuple[float, float]] = []
+    for _, (x, y) in sorted(blobs, key=lambda b: -b[0]):  # the "-N" digits can split off; keep the bubble
+        if all(abs(x - ox) > 1.5 or abs(y - oy) > 1.5 for ox, oy in out):
+            out.append((x, y))
+    return [(round(x, 1), round(y, 1)) for x, y in out]
+
+
 def read_crowns(img: np.ndarray, lay: Layout) -> dict[str, int]:
     """Count gold crowns on the end-of-battle screen (opponent's row on top, yours below)."""
 

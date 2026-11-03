@@ -272,9 +272,7 @@ class ClashRoyale:
                 elixir_after = V.read_elixir(after, lay)
                 result["elixir_after"] = elixir_after
                 if elixir_before - elixir_after >= 0.4 or V.slot_is_empty(after, lay, slot):
-                    self._played.append(name)
-                    self._incoming[slot] = self._played[-5] if len(self._played) >= 5 else None
-                    self._slots[slot] = None  # a new card is coming: drop the old identity
+                    self.note_played(slot, name)
                     return {"ok": True, "reason": "deployed", **result}
             if not saw_battle:
                 return {"ok": True, "reason": "unverified (battle screen not visible after drop)", **result}
@@ -285,6 +283,13 @@ class ClashRoyale:
             else:
                 reason = "rejected: invalid placement or not enough elixir"
             return {"ok": False, "reason": reason, **result}
+
+    def note_played(self, slot: int, name: str | None) -> None:
+        """Record a card leaving the hand (played by us or, in coach mode, seen played by
+        the player) so the deck cycle can name the card that later refills a slot."""
+        self._played.append(name)
+        self._incoming[slot] = self._played[-5] if len(self._played) >= 5 else None
+        self._slots[slot] = None  # a new card is coming: drop the old identity
 
     def tap(self, x: float, y: float) -> None:
         self.device.tap(x, y)

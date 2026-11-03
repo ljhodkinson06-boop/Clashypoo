@@ -87,6 +87,37 @@ python -m crharness bot --matches 3          # training camp; --ladder for real 
 python -m crharness serve                    # MCP over stdio
 ```
 
+## Voice coach (you play, it talks)
+
+```bash
+python -m crharness coach --deck "Hog Rider,Musketeer,Cannon,Fireball,The Log,Ice Spirit,Skeletons,Ice Golem"
+python -m crharness coach --voice print --verbosity 3      # console only, every comment
+```
+
+The coach watches the emulator **read-only** (the device refuses every input call) and
+speaks a short verdict on each card you place: "Mini P.E.K.K.A into a swarm gets
+surrounded", "Good punish in the other lane", "Great Fireball value", "You're leaking
+elixir", plus a summary after the battle. It never plays, reads game memory or network
+traffic, and only comments on moves already made, like a friend watching. What it knows,
+where each fact came from and how reliable it is: [COACHING.md](COACHING.md).
+
+* **Seeing your plays:** a hand slot empties, then elixir drops (cost), and the game's
+  magenta "-N" bubble over the drop gives the tile (tracked as it rises, read ~1 s after).
+  Measured against the bot's own plays in Training Camp: 28/29 plays caught, costs right,
+  median landing error 0.7 tiles, right lane 23/24.
+* **Naming your cards:** labelled cards are recognised; with `--deck` the coach learns
+  the rest itself from each play's cost. Unknown cards are judged by cost only.
+* **Voice:** natural neural voices by default (`--voice-name andrew|ava|emma|brian|ryan...`,
+  via `edge-tts`; each new line goes to Microsoft's online speech service, and every line the
+  coach can say for your deck is voiced at startup and cached in `runs/voice_cache`).
+  `--voice sapi` uses Windows' offline voices. Stale lines are dropped.
+* **Logs:** every battle's moves and comments go to `runs/coach/*.jsonl`.
+* **MCP:** the `cr-coach` server (`python -m crharness coach-serve`) gives an agent the
+  same eyes with no input tools: `look`, `start_coaching`, `coach_report`, `say`,
+  `coaching_guide`, `card_info` (level-11 stats with every 2026 patch, counters, synergies,
+  what each spell kills and when it finishes a tower: `data/knowledge/cards.json`, rebuilt
+  by the scripts in [research/](research/README.md)).
+
 ## Things worth knowing
 
 * **Dragging, not tapping.** Tapping a card selects it, and nothing in the game
@@ -114,5 +145,8 @@ crharness/
   game.py        ClashRoyale high-level API
   mcp_server.py  MCP tools for LLM agents
   bot.py         example rule-based bot
+  coach.py       read-only voice coach (watcher.py sees plays, judge.py grades them, voice.py speaks)
+data/knowledge/  researched card facts (see COACHING.md for sources and grades)
+research/        scrapers that rebuild data/knowledge after a balance update
 tests/           vision tests against real screenshots in tests/fixtures
 ```

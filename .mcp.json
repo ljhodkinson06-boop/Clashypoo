@@ -13,6 +13,14 @@
       "command": "D:/Claude Pookie/.venv/Scripts/python.exe",
       "args": ["-m", "gameharness", "serve"],
       "cwd": "D:/Claude Pookie"
+    },
+    "cr-coach": {
+      "command": "D:/Claude Pookie/.venv/Scripts/python.exe",
+      "args": ["-m", "crharness", "coach-serve"],
+      "cwd": "D:/Claude Pookie",
+      "env": {
+        "CR_SHOT_SCALE": "0.5"
+      }
     }
   }
 }
