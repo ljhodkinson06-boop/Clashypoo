@@ -55,13 +55,13 @@ DEFAULT_CONFIG = {
     "arena": {
         "enabled": True,
         "feet": [0.48, 0.57],
-        "centre_deadzone": 0.35,
-        "check_every": 0.15,
+        "centre_deadzone": 0.25,
+        "check_every": 0.25,
     },
     "idle_step": 0.3,
     "home_tolerance": 0.25,
     "claim_check_every": 0.5,
-    "match_threshold": 0.85,
+    "match_threshold": 0.72,
     "ui_scale": None,
 }
 
@@ -564,10 +564,7 @@ def find_circle(frame_bgr: np.ndarray, feet=(0.48, 0.57), debug: dict | None = N
     # The size (for "am I on it" and distances in radii): measured out to the rim from this
     # middle, else from the outline when it fits round it, else the rays, else the sun's size.
     a = b = None
-    ab = _radii_by_scan(cx, cy, floor, hide)
-    if ab:
-        a, b = ab
-    if a is None and disc:
+    if disc:
         u, v = _ellipse_uv(np.float32(cx), np.float32(cy), disc[0])
         if u * u + v * v < 0.35:
             a, b, _ = _axes(disc[0])
@@ -753,7 +750,9 @@ class Brain:
         keys = set()
         v = self._seen(now)
         if v and self.cfg["arena"]["enabled"]:
-            if not v["inside"]:
+            # Steer back whenever the middle is more than the deadzone away, on the circle or
+            # not: the circle's size estimate can run large, so "on it" alone isn't trusted.
+            if True:
                 # nx/ny are in circle radii, so "how far off" means the same near and far.
                 if v["nx"] > dead:
                     keys.add("d")
