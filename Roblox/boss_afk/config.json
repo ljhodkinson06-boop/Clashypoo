@@ -1,0 +1,72 @@
+{
+  "latency_ms": 289,
+  "dodges": {
+    "barrage": {
+      "legs": [
+        [
+          "side",
+          0.55
+        ],
+        [
+          "w",
+          1.0
+        ],
+        [
+          "other",
+          0.55
+        ]
+      ],
+      "wiggle": "ad",
+      "hold_extra": 0.4
+    },
+    "dash": {
+      "legs": [
+        [
+          "side",
+          0.9
+        ]
+      ],
+      "wiggle": "ws",
+      "hold_extra": 0.3
+    },
+    "timestop": {
+      "legs": [],
+      "wiggle": "fast",
+      "hold_extra": 0.5
+    },
+    "slam": {
+      "legs": [
+        [
+          "s",
+          1.1
+        ]
+      ],
+      "wiggle": "ad",
+      "hold_extra": 0.4
+    }
+  },
+  "attack": {
+    "enabled": true,
+    "clicks_per_second": 8,
+    "hold_ms": 30,
+    "aim": [
+      0.5,
+      0.45
+    ],
+    "while_dodging": false
+  },
+  "arena": {
+    "enabled": true,
+    "feet": [
+      0.48,
+      0.57
+    ],
+    "centre_deadzone": 0.35,
+    "check_every": 0.15
+  },
+  "idle_step": 0.3,
+  "home_tolerance": 0.25,
+  "claim_check_every": 0.5,
+  "match_threshold": 0.85,
+  "ui_scale": null
+}

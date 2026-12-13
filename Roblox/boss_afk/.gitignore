@@ -1,0 +1,4 @@
+packages/
+__pycache__/
+arena_check/
+!templates/*.png
