@@ -68,5 +68,11 @@
   "home_tolerance": 0.25,
   "claim_check_every": 0.5,
   "match_threshold": 0.72,
-  "ui_scale": null
+  "ui_scale": null,
+  "circle": {
+    "step": 0.2,
+    "clockwise": true,
+    "correct_deadzone": 0.3,
+    "max_correction": 0.4
+  }
 }

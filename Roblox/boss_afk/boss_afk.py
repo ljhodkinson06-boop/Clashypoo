@@ -11,7 +11,8 @@ Nothing is injected into Roblox. It reads the screen and presses W/A/S/D like a 
 Keys only go out while the Roblox window is in front: alt-tab away and it lets go of everything.
 
 Hotkeys:  F6 = pause / resume     F7 = quit
-Run:      python boss_afk.py               (or "Run Boss AFK.bat")
+Run:      python boss_afk.py               (or "Run Boss AFK.bat"): walk a circle, hold M1, claim
+          python boss_afk.py --dodge       (old mode: read the attack banners and dodge)
           python boss_afk.py --try slam    (runs one dodge 3 s after you click into Roblox)
           python boss_afk.py --watch       (only prints what it sees, presses nothing)
 """
@@ -57,6 +58,12 @@ DEFAULT_CONFIG = {
         "feet": [0.48, 0.57],
         "centre_deadzone": 0.25,
         "check_every": 0.25,
+    },
+    "circle": {
+        "step": 0.2,
+        "clockwise": True,
+        "correct_deadzone": 0.3,
+        "max_correction": 0.4,
     },
     "idle_step": 0.3,
     "home_tolerance": 0.25,
@@ -1131,14 +1138,154 @@ def run(watch_only: bool = False, try_attack: str | None = None) -> None:
         log("all keys released")
 
 
+# ============================================================== circle mode (the default)
+
+LAP_CW = ["w", "w+d", "d", "d+s", "s", "s+a", "a", "a+w"]   # up, right, down, left on screen
+
+
+class CircleWalker:
+    """Walks a fixed loop: eight directions, each held equally long, so every lap ends where it
+    started. With no mouse movement the camera doesn't turn, so the loop stays put. Each lap it
+    also checks where the arena's sun circle was (median of the lap's sightings, relative to
+    you): if the loop has slid off it, the next lap starts with a short step back toward it."""
+
+    def __init__(self, cfg: dict, log=print):
+        c = cfg["circle"]
+        self.step = float(c["step"])
+        self.dead = float(c["correct_deadzone"])
+        self.max_fix = float(c["max_correction"])
+        lap = LAP_CW if c.get("clockwise", True) else LAP_CW[::-1]
+        self.lap = [frozenset(k.split("+")) for k in lap]
+        self.log = log
+        self.queue: list[tuple[frozenset, float]] = []
+        self.keys: frozenset = frozenset()
+        self.leg_end = 0.0
+        self.sightings: list[tuple[float, float]] = []
+
+    def see(self, circle: dict | None) -> None:
+        if circle:
+            self.sightings.append((circle["nx"], circle["ny"]))
+
+    def _new_lap(self) -> None:
+        legs = []
+        if len(self.sightings) >= 3:
+            nx = float(np.median([s[0] for s in self.sightings]))
+            ny = float(np.median([s[1] for s in self.sightings]))
+            fix = []
+            if abs(nx) > self.dead:
+                fix.append(("d" if nx > 0 else "a", min(self.max_fix, 0.3 * abs(nx))))
+            if abs(ny) > self.dead:
+                fix.append(("w" if ny < 0 else "s", min(self.max_fix, 0.3 * abs(ny))))
+            for k, secs in fix:
+                legs.append((frozenset(k), secs))
+            if fix:
+                self.log("  loop drifted off the circle's middle: stepping back "
+                         + ", ".join(f"{k} {s:.2f}s" for k, s in fix))
+        self.sightings = []
+        self.queue = legs + [(k, self.step) for k in self.lap]
+
+    def update(self, now: float) -> frozenset:
+        if now < self.leg_end:
+            return self.keys
+        if not self.queue:
+            self._new_lap()
+        self.keys, secs = self.queue.pop(0)
+        self.leg_end = now + secs
+        return self.keys
+
+
+def run_circle(watch_only: bool = False) -> None:
+    """Circle mode: walk the loop, hold left click (M1) to attack, click CLAIM on VICTORY."""
+    cfg = load_config()
+    log = lambda m: print(f"[{stamp()}] {m}", flush=True)
+    screen = RobloxScreen()
+    kb = Keyboard(dry=watch_only)
+    walker = CircleWalker(cfg, log)
+    eye = ArenaEye(cfg, log)
+    aim = cfg["attack"].get("aim")
+    holding = False
+
+    def m1(down: bool) -> None:
+        nonlocal holding
+        if watch_only or down == holding:
+            return
+        if down and aim:
+            screen.aim(*aim)
+        (screen.left_down if down else screen.left_up)()
+        holding = down
+
+    print(__doc__.split("Hotkeys:")[1].split("Run:")[0].strip())
+    log("CIRCLE mode: walking a loop round the arena circle, holding M1, claiming rewards.")
+    log("Click into Roblox and stand by the boss. Starting in 3 s...")
+    time.sleep(3)
+    paused, was_active = False, False
+    next_claim, last_where = 0.0, None
+    try:
+        while True:
+            if pressed(VK_F7):
+                log("F7: quitting")
+                break
+            if pressed(VK_F6):
+                paused = not paused
+                log("paused (F6 to resume)" if paused else "resumed")
+            now = time.perf_counter()
+            if paused or not screen.active():
+                eye.on.clear()
+                if was_active:
+                    kb.release()
+                    m1(False)
+                    log("Roblox isn't in front: keys released, waiting" if not paused else "keys released")
+                was_active = False
+                time.sleep(0.1)
+                continue
+            if not was_active:
+                log("Roblox in front: running")
+                was_active = True
+            eye.hwnd = screen.hwnd
+            eye.on.set()
+
+            look = eye.take()
+            if look and look[1] is not None:
+                _, full, circle = look
+                walker.see(circle)
+                where = "not in view" if circle is None else "in view"
+                if where != last_where:
+                    log(f"arena circle {where}")
+                    last_where = where
+                if now >= next_claim:
+                    next_claim = now + cfg["claim_check_every"]
+                    spot = find_claim(crop(full, CLAIM_BOX))
+                    if spot:
+                        log("VICTORY: clicking CLAIM")
+                        if not watch_only:
+                            m1(False)
+                            screen.click_at(CLAIM_BOX, *spot)
+                            next_claim = time.perf_counter() + 1.0
+
+            keys = walker.update(now)
+            if not watch_only:
+                kb.set(keys)
+                if cfg["attack"]["enabled"]:
+                    m1(True)
+            time.sleep(0.01)
+    finally:
+        kb.release()
+        m1(False)
+        log("all keys and the mouse released")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--watch", action="store_true", help="only print what it sees; press nothing")
     p.add_argument("--try", dest="try_attack", choices=ATTACKS, help="run one dodge, then stop")
+    p.add_argument("--dodge", action="store_true", help="old mode: read attack banners and dodge")
     a = p.parse_args()
     if not CONFIG_PATH.exists():
         CONFIG_PATH.write_text(json.dumps(DEFAULT_CONFIG, indent=2), encoding="utf-8")
-    run(a.watch, a.try_attack)
+    if a.dodge or a.try_attack:
+        run(a.watch, a.try_attack)
+    else:
+        run_circle(a.watch)
 
 
 if __name__ == "__main__":
