@@ -63,8 +63,9 @@ DEFAULT_CONFIG = {
         "shape": "square",
         "step": 0.4,
         "clockwise": True,
-        "correct": False,
-        "correct_deadzone": 0.3,
+        "correct": True,
+        "correct_gain": 2.5,
+        "correct_deadzone": 0.03,
         "max_correction": 0.4,
     },
     "idle_step": 0.3,
@@ -1147,45 +1148,63 @@ LAP_SQUARE = ["w", "d", "s", "a"]                            # forward, right, b
 
 
 class CircleWalker:
-    """Walks a fixed loop: eight directions, each held equally long, so every lap ends where it
-    started. With no mouse movement the camera doesn't turn, so the loop stays put. Each lap it
-    also checks where the arena's sun circle was (median of the lap's sightings, relative to
-    you): if the loop has slid off it, the next lap starts with a short step back toward it."""
+    """Walks a fixed loop (a W, D, S, A square by default), each side held equally long.
+
+    Knockback, time stop and bumping into the boss still shove you, so it keeps itself in place
+    with the arena's sun circle: when you start, it notes where the circle sits on screen (that's
+    where you chose to stand). The camera follows you without turning, so if after a lap the
+    circle shows up somewhere else on screen, you've moved, and the next lap starts with a step
+    back. Comparing against your own start, not a guessed feet position, keeps it unbiased."""
+
+    HOME_LOOKS = 5     # sightings averaged for the start position
 
     def __init__(self, cfg: dict, log=print):
         c = cfg["circle"]
         self.step = float(c["step"])
         self.dead = float(c["correct_deadzone"])
         self.max_fix = float(c["max_correction"])
+        self.gain = float(c.get("correct_gain", 2.5))
         lap = LAP_SQUARE if c.get("shape", "square") == "square" else LAP_CW
         lap = lap if c.get("clockwise", True) else lap[::-1]
-        self.correct = bool(c.get("correct", False))
+        self.correct = bool(c.get("correct", True))
         self.lap = [frozenset(k.split("+")) for k in lap]
         self.log = log
         self.queue: list[tuple[frozenset, float]] = []
         self.keys: frozenset = frozenset()
         self.leg_end = 0.0
+        self.home: tuple[float, float] | None = None
+        self.first: list[tuple[float, float]] = []
         self.sightings: list[tuple[float, float]] = []
 
     def see(self, circle: dict | None) -> None:
-        if circle:
-            self.sightings.append((circle["nx"], circle["ny"]))
+        if not circle:
+            return
+        p = circle["centre"]
+        if self.home is None:
+            self.first.append(p)
+            if len(self.first) >= self.HOME_LOOKS:
+                self.home = (float(np.median([q[0] for q in self.first])),
+                             float(np.median([q[1] for q in self.first])))
+                self.log(f"start position noted (arena circle at {self.home[0]:.2f}, {self.home[1]:.2f} on screen)")
+        else:
+            self.sightings.append(p)
 
     def _new_lap(self) -> None:
         legs = []
-        if self.correct and len(self.sightings) >= 3:
-            nx = float(np.median([s[0] for s in self.sightings]))
-            ny = float(np.median([s[1] for s in self.sightings]))
+        if self.correct and self.home and len(self.sightings) >= 3:
+            ex = float(np.median([s[0] for s in self.sightings])) - self.home[0]
+            ey = float(np.median([s[1] for s in self.sightings])) - self.home[1]
             fix = []
-            if abs(nx) > self.dead:
-                fix.append(("d" if nx > 0 else "a", min(self.max_fix, 0.3 * abs(nx))))
-            if abs(ny) > self.dead:
-                fix.append(("w" if ny < 0 else "s", min(self.max_fix, 0.3 * abs(ny))))
-            for k, secs in fix:
-                legs.append((frozenset(k), secs))
+            # Circle further right on screen than at the start: you've moved left, so go right.
+            if abs(ex) > self.dead:
+                fix.append(("d" if ex > 0 else "a", min(self.max_fix, self.gain * abs(ex))))
+            # Circle lower on screen: you've moved forward, so go back (depth shows up squashed,
+            # hence the bigger gain).
+            if abs(ey) > self.dead:
+                fix.append(("s" if ey > 0 else "w", min(self.max_fix, 2 * self.gain * abs(ey))))
+            legs = [(frozenset(k), secs) for k, secs in fix]
             if fix:
-                self.log("  loop drifted off the circle's middle: stepping back "
-                         + ", ".join(f"{k} {s:.2f}s" for k, s in fix))
+                self.log("  drifted from the start: stepping back " + ", ".join(f"{k} {s:.2f}s" for k, s in fix))
         self.sightings = []
         self.queue = legs + [(k, self.step) for k in self.lap]
 
