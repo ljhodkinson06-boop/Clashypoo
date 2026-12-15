@@ -60,8 +60,10 @@ DEFAULT_CONFIG = {
         "check_every": 0.25,
     },
     "circle": {
-        "step": 0.2,
+        "shape": "square",
+        "step": 0.4,
         "clockwise": True,
+        "correct": False,
         "correct_deadzone": 0.3,
         "max_correction": 0.4,
     },
@@ -1141,6 +1143,7 @@ def run(watch_only: bool = False, try_attack: str | None = None) -> None:
 # ============================================================== circle mode (the default)
 
 LAP_CW = ["w", "w+d", "d", "d+s", "s", "s+a", "a", "a+w"]   # up, right, down, left on screen
+LAP_SQUARE = ["w", "d", "s", "a"]                            # forward, right, back, left
 
 
 class CircleWalker:
@@ -1154,7 +1157,9 @@ class CircleWalker:
         self.step = float(c["step"])
         self.dead = float(c["correct_deadzone"])
         self.max_fix = float(c["max_correction"])
-        lap = LAP_CW if c.get("clockwise", True) else LAP_CW[::-1]
+        lap = LAP_SQUARE if c.get("shape", "square") == "square" else LAP_CW
+        lap = lap if c.get("clockwise", True) else lap[::-1]
+        self.correct = bool(c.get("correct", False))
         self.lap = [frozenset(k.split("+")) for k in lap]
         self.log = log
         self.queue: list[tuple[frozenset, float]] = []
@@ -1168,7 +1173,7 @@ class CircleWalker:
 
     def _new_lap(self) -> None:
         legs = []
-        if len(self.sightings) >= 3:
+        if self.correct and len(self.sightings) >= 3:
             nx = float(np.median([s[0] for s in self.sightings]))
             ny = float(np.median([s[1] for s in self.sightings]))
             fix = []
@@ -1215,7 +1220,9 @@ def run_circle(watch_only: bool = False) -> None:
         holding = down
 
     print(__doc__.split("Hotkeys:")[1].split("Run:")[0].strip())
-    log("CIRCLE mode: walking a loop round the arena circle, holding M1, claiming rewards.")
+    c = cfg["circle"]
+    log(f"walking a {c.get('shape', 'square')} ({c['step']}s per side), holding M1, claiming rewards"
+        + (", correcting drift by the arena circle" if c.get("correct") else ""))
     log("Click into Roblox and stand by the boss. Starting in 3 s...")
     time.sleep(3)
     paused, was_active = False, False

@@ -70,8 +70,10 @@
   "match_threshold": 0.72,
   "ui_scale": null,
   "circle": {
-    "step": 0.2,
+    "shape": "square",
+    "step": 0.4,
     "clockwise": true,
+    "correct": false,
     "correct_deadzone": 0.3,
     "max_correction": 0.4
   }
