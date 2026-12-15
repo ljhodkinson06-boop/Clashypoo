@@ -63,7 +63,7 @@ DEFAULT_CONFIG = {
         "shape": "square",
         "step": 0.4,
         "clockwise": True,
-        "correct": True,
+        "correct": False,
         "correct_gain": 2.5,
         "correct_deadzone": 0.03,
         "max_correction": 0.4,
@@ -1144,7 +1144,7 @@ def run(watch_only: bool = False, try_attack: str | None = None) -> None:
 # ============================================================== circle mode (the default)
 
 LAP_CW = ["w", "w+d", "d", "d+s", "s", "s+a", "a", "a+w"]   # up, right, down, left on screen
-LAP_SQUARE = ["w", "d", "s", "a"]                            # forward, right, back, left
+LAP_SQUARE = ["w", "a", "s", "d"]                            # forward, left, back, right
 
 
 class CircleWalker:
@@ -1166,7 +1166,7 @@ class CircleWalker:
         self.gain = float(c.get("correct_gain", 2.5))
         lap = LAP_SQUARE if c.get("shape", "square") == "square" else LAP_CW
         lap = lap if c.get("clockwise", True) else lap[::-1]
-        self.correct = bool(c.get("correct", True))
+        self.correct = bool(c.get("correct", False))
         self.lap = [frozenset(k.split("+")) for k in lap]
         self.log = log
         self.queue: list[tuple[frozenset, float]] = []
